@@ -16,13 +16,10 @@ android {
     applicationId = "com.aistudio.velodownloader.k9m4px"
     minSdk = 24
     targetSdk = 36
-    versionCode = 4
-    versionName = "1.3.0"
+    versionCode = 6
+    versionName = "2.0.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-    ndk {
-      abiFilters += listOf("arm64-v8a")
-    }
   }
 
   // Do not remove or modify these signingConfigs. They are necessary for building, installing,
@@ -59,6 +56,7 @@ android {
     }
   }
   compileOptions {
+    isCoreLibraryDesugaringEnabled = true
     sourceCompatibility = JavaVersion.VERSION_11
     targetCompatibility = JavaVersion.VERSION_11
   }
@@ -119,8 +117,9 @@ dependencies {
   implementation(libs.androidx.room.runtime)
   implementation(libs.androidx.work.runtime.ktx)
   implementation(libs.coil.compose)
-  implementation(libs.youtubedl.library)
-  implementation(libs.youtubedl.ffmpeg)
+  coreLibraryDesugaring("com.android.tools:desugar_jdk_libs_nio:2.1.5")
+  implementation("com.github.teamnewpipe:NewPipeExtractor:v0.26.0")
+  implementation(libs.okhttp)
   // implementation(libs.converter.moshi)
   // implementation(libs.firebase.ai)
   // Uncomment to use Firestore:

@@ -1,0 +1,125 @@
+package com.example.data.extractor
+
+import okhttp3.OkHttpClient
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.schabi.newpipe.extractor.downloader.Downloader
+import org.schabi.newpipe.extractor.downloader.Request
+import org.schabi.newpipe.extractor.downloader.Response
+import org.schabi.newpipe.extractor.exceptions.ReCaptchaException
+import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
+import java.util.concurrent.TimeUnit
+
+class NewPipeDownloader private constructor() : Downloader() {
+
+    val client: OkHttpClient = OkHttpClient.Builder()
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(20, TimeUnit.SECONDS)
+        .followRedirects(true)
+        .build()
+
+    @Throws(IOException::class, ReCaptchaException::class)
+    override fun execute(request: Request): Response {
+        val method = request.httpMethod()
+        val dataToSend = request.dataToSend()
+        val body = dataToSend?.toRequestBody(null)
+
+        val builder = okhttp3.Request.Builder()
+            .url(request.url())
+            .method(method, body)
+            .header("User-Agent", USER_AGENT)
+
+        for ((key, values) in request.headers()) {
+            builder.removeHeader(key)
+            for (value in values) {
+                builder.addHeader(key, value)
+            }
+        }
+
+        client.newCall(builder.build()).execute().use { resp ->
+            if (resp.code == 429) {
+                throw ReCaptchaException("reCaptcha Challenge requested", request.url())
+            }
+            val respBody = resp.body?.string()
+            val latestUrl = resp.request.url.toString()
+            return Response(
+                resp.code,
+                resp.message,
+                resp.headers.toMultimap(),
+                respBody,
+                latestUrl,
+            )
+        }
+    }
+
+    fun probeContentLength(url: String): Long {
+        if (url.isBlank()) return 0L
+        return runCatching {
+            val headReq = okhttp3.Request.Builder()
+                .url(url)
+                .head()
+                .header("User-Agent", USER_AGENT)
+                .build()
+            client.newCall(headReq).execute().use { resp ->
+                val len = resp.header("Content-Length")?.toLongOrNull() ?: 0L
+                if (len > 0L) return@runCatching len
+            }
+            val rangeReq = okhttp3.Request.Builder()
+                .url(url)
+                .header("User-Agent", USER_AGENT)
+                .header("Range", "bytes=0-0")
+                .build()
+            client.newCall(rangeReq).execute().use { resp ->
+                val range = resp.header("Content-Range") ?: return@runCatching 0L
+                range.substringAfter("/", "").toLongOrNull() ?: 0L
+            }
+        }.getOrDefault(0L)
+    }
+
+    fun downloadFile(
+        url: String,
+        destFile: File,
+        expectedTotalBytes: Long,
+        onProgress: (downloadedBytes: Long, totalBytes: Long) -> Unit,
+    ): Long {
+        val req = okhttp3.Request.Builder()
+            .url(url)
+            .header("User-Agent", USER_AGENT)
+            .build()
+
+        client.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) {
+                throw IOException("Download failed with HTTP ${resp.code}")
+            }
+            val body = resp.body ?: throw IOException("Empty response body")
+            val contentLength = body.contentLength().takeIf { it > 0L } ?: expectedTotalBytes
+            val buffer = ByteArray(64 * 1024)
+            var downloaded = 0L
+
+            body.byteStream().use { input ->
+                FileOutputStream(destFile).use { output ->
+                    while (true) {
+                        if (Thread.currentThread().isInterrupted) {
+                            throw InterruptedException("Download cancelled")
+                        }
+                        val read = input.read(buffer)
+                        if (read == -1) break
+                        output.write(buffer, 0, read)
+                        downloaded += read
+                        onProgress(downloaded, maxOf(contentLength, downloaded))
+                    }
+                    output.flush()
+                }
+            }
+            return downloaded
+        }
+    }
+
+    companion object {
+        private const val USER_AGENT =
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:128.0) Gecko/20100101 Firefox/128.0"
+
+        val instance: NewPipeDownloader by lazy { NewPipeDownloader() }
+    }
+}

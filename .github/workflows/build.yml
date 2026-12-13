@@ -28,7 +28,7 @@ jobs:
           if [ -n "$KEYSTORE_BASE64" ]; then
             echo "$KEYSTORE_BASE64" | base64 -d > "$KEYSTORE_PATH"
             ./gradlew assembleRelease
-            VER="${GITHUB_REF_NAME:-v1.3.0}"
+            VER="${GITHUB_REF_NAME:-v2.0.0}"
             cp app/build/outputs/apk/release/app-release.apk "app/build/outputs/apk/release/Velo-${VER}.apk"
           else
             keytool -genkey -v -keystore debug.keystore \

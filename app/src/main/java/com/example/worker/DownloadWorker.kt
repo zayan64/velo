@@ -17,20 +17,16 @@ import androidx.work.workDataOf
 import com.example.MainActivity
 import com.example.R
 import com.example.VeloApp
+import com.example.data.extractor.NewPipeDownloader
 import com.example.data.local.DownloadHistoryEntity
 import com.example.data.local.DownloadStatus
 import com.example.data.storage.MediaStoreSaver
-import com.yausername.youtubedl_android.YoutubeDL
-import com.yausername.youtubedl_android.YoutubeDLRequest
+import com.example.data.storage.Mp4Muxer
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
-import java.util.concurrent.Executors
-import kotlin.coroutines.resume
-import kotlin.coroutines.resumeWithException
 
 class DownloadWorker(
     appContext: Context,
@@ -48,10 +44,13 @@ class DownloadWorker(
         val title = inputData.getString(KEY_TITLE).orEmpty().ifBlank { "Video" }
         val thumbnailUrl = inputData.getString(KEY_THUMBNAIL_URL).orEmpty()
         val qualityLabel = inputData.getString(KEY_QUALITY_LABEL).orEmpty().ifBlank { "720p" }
-        val formatSelector = inputData.getString(KEY_FORMAT_SELECTOR).orEmpty()
+        val streamVideoUrl = inputData.getString(KEY_STREAM_VIDEO_URL).orEmpty()
+        val streamAudioUrl = inputData.getString(KEY_STREAM_AUDIO_URL).orEmpty().ifBlank { null }
+        val expectedVideoBytes = inputData.getLong(KEY_VIDEO_BYTES, 0L)
+        val expectedAudioBytes = inputData.getLong(KEY_AUDIO_BYTES, 0L)
         val estimatedSizeBytes = inputData.getLong(KEY_ESTIMATED_SIZE_BYTES, 0L)
 
-        if (videoUrl.isBlank() || formatSelector.isBlank()) {
+        if (videoUrl.isBlank() || streamVideoUrl.isBlank()) {
             return@withContext Result.failure(
                 workDataOf(KEY_ERROR_MESSAGE to "Invalid download parameters"),
             )
@@ -67,134 +66,92 @@ class DownloadWorker(
                 statusText = applicationContext.getString(R.string.status_preparing),
             ),
         )
-        setProgress(
-            workDataOf(
-                KEY_PROGRESS_PERCENT to 0f,
-                KEY_DOWNLOADED_MB to 0f,
-                KEY_TOTAL_MB to initialTotalMb,
-                KEY_SPEED to "",
-                KEY_STAGE to STAGE_PREPARING,
-            ),
-        )
 
         val app = applicationContext as VeloApp
-        if (!app.ensureEngineInitialized(applicationContext)) {
-            val msg = "Download engine initialization failed"
-            recordFailure(app, videoUrl, title, thumbnailUrl, qualityLabel, estimatedSizeBytes, msg)
-            showCompletionNotification(title, success = false, message = msg)
-            return@withContext Result.failure(workDataOf(KEY_ERROR_MESSAGE to msg))
-        }
-
         val processId = id.toString()
         val tempDir = File(applicationContext.cacheDir, "dl_$processId").apply { mkdirs() }
         val safeBaseName = MediaStoreSaver.sanitizeFilename(title)
-        val outputTemplate = File(tempDir, "$safeBaseName.%(ext)s").absolutePath
+        val downloader = NewPipeDownloader.instance
 
         try {
-            val request = YoutubeDLRequest(videoUrl).apply {
-                addOption("--no-playlist")
-                addOption("--extractor-args", "youtube:player_client=android_vr,ios,web")
-                addOption("-f", formatSelector)
-                addOption("--merge-output-format", "mp4")
-                addOption("--newline")
-                addOption("--progress")
-                addOption("--progress-delta", "0.25")
-                addOption("-o", outputTemplate)
-            }
+            val startTimeMs = System.currentTimeMillis()
+            var lastEmitMs = 0L
 
-            var latestTotalMb = initialTotalMb
-            var lastProgressEmitMs = 0L
-
-            executeCancellable(request, processId) { progress, _, line ->
+            fun emitProgress(downloadedBytes: Long, totalBytes: Long, stage: String) {
                 val now = System.currentTimeMillis()
-                val stage = when {
-                    line.contains("[Merger]", ignoreCase = true) ||
-                        line.contains("Merging formats", ignoreCase = true) ||
-                        line.contains("[Fixup", ignoreCase = true) -> STAGE_MERGING
+                if (now - lastEmitMs < 150L && stage == STAGE_DOWNLOADING && downloadedBytes < totalBytes) return
+                lastEmitMs = now
 
-                    else -> STAGE_DOWNLOADING
-                }
-
-                val parsedLine = parseYtDlpLine(line)
-                if (parsedLine.totalMb > 0f) {
-                    latestTotalMb = parsedLine.totalMb
-                }
-                val effectiveProgress = if (progress >= 0f) progress else parsedLine.percent
-                val clampedPercent = effectiveProgress.coerceIn(0f, 100f)
-                val downloadedMb = if (latestTotalMb > 0f) {
-                    (latestTotalMb * (clampedPercent / 100f)).coerceAtMost(latestTotalMb)
+                val elapsedSec = ((now - startTimeMs).coerceAtLeast(200L)) / 1000.0
+                val mbPerSec = (downloadedBytes / (1024.0 * 1024.0)) / elapsedSec
+                val speedStr = String.format(Locale.US, "%.1f MB/s", mbPerSec)
+                val totalMb = bytesToMb(totalBytes)
+                val downloadedMb = bytesToMb(downloadedBytes)
+                val percent = if (totalBytes > 0L) {
+                    ((downloadedBytes.toDouble() / totalBytes.toDouble()) * 100.0).toFloat().coerceIn(0f, 100f)
                 } else {
                     0f
                 }
 
-                if (now - lastProgressEmitMs >= 150L || stage == STAGE_MERGING || clampedPercent >= 100f) {
-                    lastProgressEmitMs = now
-                    DownloadProgressBus.update(
-                        LiveDownloadProgress(
-                            workId = processId,
-                            progressPercent = clampedPercent,
-                            downloadedMb = downloadedMb,
-                            totalMb = latestTotalMb,
-                            speed = parsedLine.speed,
-                            stage = stage,
-                        ),
-                    )
-                    setProgressAsync(
-                        workDataOf(
-                            KEY_PROGRESS_PERCENT to clampedPercent,
-                            KEY_DOWNLOADED_MB to downloadedMb,
-                            KEY_TOTAL_MB to latestTotalMb,
-                            KEY_SPEED to parsedLine.speed,
-                            KEY_STAGE to stage,
-                        ),
-                    )
-                }
+                DownloadProgressBus.update(
+                    LiveDownloadProgress(
+                        workId = processId,
+                        progressPercent = percent,
+                        downloadedMb = downloadedMb,
+                        totalMb = totalMb,
+                        speed = speedStr,
+                        stage = stage,
+                    ),
+                )
 
-                if (now - lastNotificationUpdateMs >= 450L || stage == STAGE_MERGING) {
+                if (now - lastNotificationUpdateMs >= 450L || stage != STAGE_DOWNLOADING) {
                     lastNotificationUpdateMs = now
                     val statusLine = if (stage == STAGE_MERGING) {
                         applicationContext.getString(R.string.status_merging)
                     } else {
-                        buildNotificationProgressText(clampedPercent.toInt(), downloadedMb, latestTotalMb, parsedLine.speed)
+                        buildNotificationProgressText(percent.toInt(), downloadedMb, totalMb, speedStr)
                     }
                     setForegroundAsync(
                         createForegroundInfo(
                             title = title,
-                            percent = clampedPercent.toInt(),
-                            indeterminate = stage == STAGE_MERGING || clampedPercent <= 0f,
+                            percent = percent.toInt(),
+                            indeterminate = stage != STAGE_DOWNLOADING || percent <= 0f,
                             statusText = statusLine,
                         ),
                     )
                 }
             }
 
-            setProgress(
-                workDataOf(
-                    KEY_PROGRESS_PERCENT to 100f,
-                    KEY_DOWNLOADED_MB to latestTotalMb,
-                    KEY_TOTAL_MB to latestTotalMb,
-                    KEY_SPEED to "",
-                    KEY_STAGE to STAGE_SAVING,
-                ),
-            )
-            setForeground(
-                createForegroundInfo(
-                    title = title,
-                    percent = 100,
-                    indeterminate = true,
-                    statusText = applicationContext.getString(R.string.status_saving),
-                ),
-            )
+            val finalMp4: File = if (streamAudioUrl == null) {
+                val outFile = File(tempDir, "$safeBaseName.mp4")
+                downloader.downloadFile(streamVideoUrl, outFile, estimatedSizeBytes) { dl, total ->
+                    emitProgress(dl, maxOf(total, estimatedSizeBytes), STAGE_DOWNLOADING)
+                }
+                outFile
+            } else {
+                val videoFile = File(tempDir, "video.mp4")
+                val audioFile = File(tempDir, "audio.m4a")
+                val combinedExpected = maxOf(estimatedSizeBytes, expectedVideoBytes + expectedAudioBytes)
 
-            val outputFile = tempDir.listFiles()
-                ?.filter { it.isFile && it.length() > 0L }
-                ?.sortedByDescending { it.extension.equals("mp4", ignoreCase = true) }
-                ?.firstOrNull()
-                ?: throw IllegalStateException("No merged MP4 file produced")
+                val actualVideoBytes = downloader.downloadFile(streamVideoUrl, videoFile, expectedVideoBytes) { dl, total ->
+                    val grandTotal = maxOf(combinedExpected, total + expectedAudioBytes)
+                    emitProgress(dl, grandTotal, STAGE_DOWNLOADING)
+                }
+                downloader.downloadFile(streamAudioUrl, audioFile, expectedAudioBytes) { dl, total ->
+                    val grandTotal = maxOf(combinedExpected, actualVideoBytes + total)
+                    emitProgress(actualVideoBytes + dl, grandTotal, STAGE_DOWNLOADING)
+                }
 
+                emitProgress(combinedExpected, combinedExpected, STAGE_MERGING)
+                val mergedFile = File(tempDir, "$safeBaseName.mp4")
+                Mp4Muxer.mux(videoFile, audioFile, mergedFile)
+                mergedFile
+            }
+
+            emitProgress(finalMp4.length(), finalMp4.length(), STAGE_SAVING)
             val saved = MediaStoreSaver.saveVideoToDownloads(
                 context = applicationContext,
-                sourceFile = outputFile,
+                sourceFile = finalMp4,
                 desiredBaseName = safeBaseName,
                 qualityLabel = qualityLabel,
             )
@@ -224,7 +181,6 @@ class DownloadWorker(
             )
         } catch (cancelled: CancellationException) {
             Log.i(TAG, "Download cancelled: $processId")
-            runCatching { YoutubeDL.getInstance().destroyProcessById(processId) }
             throw cancelled
         } catch (e: Exception) {
             Log.e(TAG, "Download failed", e)
@@ -235,36 +191,6 @@ class DownloadWorker(
         } finally {
             DownloadProgressBus.clear(processId)
             runCatching { tempDir.deleteRecursively() }
-        }
-    }
-
-    private suspend fun executeCancellable(
-        request: YoutubeDLRequest,
-        processId: String,
-        onProgress: (Float, Long, String) -> Unit,
-    ) = suspendCancellableCoroutine { continuation ->
-        val executor = Executors.newSingleThreadExecutor()
-        continuation.invokeOnCancellation {
-            runCatching { YoutubeDL.getInstance().destroyProcessById(processId) }
-            executor.shutdownNow()
-        }
-        executor.execute {
-            try {
-                YoutubeDL.getInstance().execute(request, processId) { progress, eta, line ->
-                    if (continuation.isActive) {
-                        onProgress(progress, eta, line)
-                    }
-                }
-                if (continuation.isActive) {
-                    continuation.resume(Unit)
-                }
-            } catch (t: Throwable) {
-                if (continuation.isActive) {
-                    continuation.resumeWithException(t)
-                }
-            } finally {
-                executor.shutdown()
-            }
         }
     }
 
@@ -331,11 +257,11 @@ class DownloadWorker(
 
         return NotificationCompat.Builder(applicationContext, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.stat_sys_download)
-            .setContentTitle(applicationContext.getString(R.string.notification_title_downloading, title))
+            .setContentTitle(title)
             .setContentText(statusText)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
-            .setProgress(100, percent.coerceIn(0, 100), indeterminate)
+            .setProgress(100, percent, indeterminate)
             .setContentIntent(pendingIntent)
             .build()
     }
@@ -400,32 +326,6 @@ class DownloadWorker(
         return if (speed.isNotBlank()) "$percent% • $sizePart • $speed" else "$percent% • $sizePart"
     }
 
-    private data class ParsedProgressLine(
-        val percent: Float,
-        val totalMb: Float,
-        val speed: String,
-    )
-
-    private fun parseYtDlpLine(line: String): ParsedProgressLine {
-        val percentMatch = PERCENT_REGEX.find(line)
-        val percent = percentMatch?.groupValues?.getOrNull(1)?.toFloatOrNull() ?: 0f
-        val sizeMatch = SIZE_REGEX.find(line)
-        val totalMb = if (sizeMatch != null) {
-            val value = sizeMatch.groupValues[1].toFloatOrNull() ?: 0f
-            val unit = sizeMatch.groupValues[2].uppercase(Locale.US)
-            when {
-                unit.startsWith("G") -> value * 1024f
-                unit.startsWith("K") -> value / 1024f
-                else -> value
-            }
-        } else {
-            0f
-        }
-        val speedMatch = SPEED_REGEX.find(line)
-        val speed = speedMatch?.groupValues?.getOrNull(1)?.trim().orEmpty()
-        return ParsedProgressLine(percent = percent, totalMb = totalMb, speed = speed)
-    }
-
     private fun bytesToMb(bytes: Long): Float {
         if (bytes <= 0L) return 0f
         return (bytes / (1024.0 * 1024.0)).toFloat()
@@ -439,7 +339,10 @@ class DownloadWorker(
         const val KEY_TITLE = "title"
         const val KEY_THUMBNAIL_URL = "thumbnail_url"
         const val KEY_QUALITY_LABEL = "quality_label"
-        const val KEY_FORMAT_SELECTOR = "format_selector"
+        const val KEY_STREAM_VIDEO_URL = "stream_video_url"
+        const val KEY_STREAM_AUDIO_URL = "stream_audio_url"
+        const val KEY_VIDEO_BYTES = "video_bytes"
+        const val KEY_AUDIO_BYTES = "audio_bytes"
         const val KEY_ESTIMATED_SIZE_BYTES = "estimated_size_bytes"
 
         const val KEY_PROGRESS_PERCENT = "progress_percent"
@@ -457,9 +360,5 @@ class DownloadWorker(
         const val STAGE_DOWNLOADING = "DOWNLOADING"
         const val STAGE_MERGING = "MERGING"
         const val STAGE_SAVING = "SAVING"
-
-        private val PERCENT_REGEX = Regex("""(\d{1,3}(?:\.\d+)?)%""")
-        private val SIZE_REGEX = Regex("""of\s+~?\s*([\d.]+)\s*([KMG]?i?B)""", RegexOption.IGNORE_CASE)
-        private val SPEED_REGEX = Regex("""at\s+([\d.]+\s*[KMG]?i?B/s)""", RegexOption.IGNORE_CASE)
     }
 }
