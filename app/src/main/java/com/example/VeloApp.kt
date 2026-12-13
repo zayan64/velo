@@ -44,8 +44,8 @@ class VeloApp : Application() {
             FFmpeg.getInstance().init(context.applicationContext)
             isEngineReady = true
             true
-        } catch (e: Exception) {
-            Log.e(TAG, "Failed to initialize youtubedl-android", e)
+        } catch (t: Throwable) {
+            Log.e(TAG, "Failed to initialize youtubedl-android", t)
             false
         }
     }
