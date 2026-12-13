@@ -10,11 +10,17 @@
 # NewPipeExtractor & Rhino JS engine
 -keep class org.schabi.newpipe.extractor.** { *; }
 -keep class org.mozilla.javascript.** { *; }
--keep class org.mozilla.classfile.ClassFileWriter { *; }
+-keep class org.mozilla.classfile.** { *; }
 -keep class com.grack.nanojson.** { *; }
 -keep class org.jsoup.** { *; }
 -keep class com.google.protobuf.** { *; }
--dontwarn org.mozilla.javascript.tools.**
+
+# Desktop/JVM-only APIs referenced optionally by Rhino (absent on Android)
+-dontwarn java.beans.**
+-dontwarn javax.script.**
+-dontwarn jdk.dynalink.**
+-dontwarn org.mozilla.javascript.**
+-dontwarn org.mozilla.classfile.**
 -dontwarn org.schabi.newpipe.extractor.**
 
 # OkHttp / Okio
