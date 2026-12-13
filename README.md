@@ -1,22 +1,31 @@
-<div align="center">
-<img width="1200" height="475" alt="GHBanner" src="https://ai.google.dev/static/site-assets/images/share-ais-513315318.png" />
-</div>
+# Velo
 
-# Run and deploy your AI Studio app
+A minimal, fast Android YouTube video downloader built with Kotlin and Jetpack Compose.
 
-This contains everything you need to run your app locally.
+## Features
 
-View your app in AI Studio: https://ai.studio/apps/353d7258-140c-4ce9-b42d-1f47f5707b20
+- **Fast Extraction:** Uses NewPipeExtractor (`v0.27.1`) with 0ms URL `clen` size resolution and parallel `HEAD` fallback.
+- **Video + Audio MP4 Options:** Strictly `360p`, `480p`, and `720p` with combined file sizes—offering **Standard (H.264 + AAC)** and **Compact (AV1 + AAC)** on Android 10+ when available.
+- **Parallel Streaming & Live Progress:** Downloads video and audio streams concurrently over OkHttp with real-time `%`, `MB`, and `MB/s` updates in-app and in the foreground notification.
+- **Native Remuxing:** Merges MP4 + AAC streams on-device using Android's built-in `MediaExtractor` and `MediaMuxer` (no FFmpeg or Python binaries required).
+- **Direct to Downloads & History:** Saves completed `.mp4` files straight to the public `Downloads` folder via `MediaStore` and tracks past downloads in Room (tap any completed item to play).
 
-## Run Locally
+## Tech Stack
 
-**Prerequisites:**  [Android Studio](https://developer.android.com/studio)
+- **Language & UI:** Kotlin, Jetpack Compose (Material 3), Coil
+- **Extraction & Networking:** NewPipeExtractor, OkHttp 4
+- **Background & Storage:** WorkManager (`CoroutineWorker` + Foreground Service), Room, Android `MediaMuxer`, `MediaStore`
 
+## Building & Releases
 
-1. Open Android Studio
-2. Select **Open** and choose the directory containing this project
-3. Allow Android Studio to fix any incompatibilities as it imports the project.
-4. Create a file named `.env` in the project directory and set `GEMINI_API_KEY` in that file to your Gemini API key (see `.env.example` for an example)
-5. Remove this line from the app's `build.gradle.kts` file: `signingConfig = signingConfigs.getByName("debugConfig")`
-6. Run the app on an emulator or physical device
-7. If you have already published your app in AI Studio, please [request upload key reset](https://support.google.com/googleplay/android-developer/answer/9842756#zippy=%2Crequest-an-upload-key-reset) in Google Play Console.
+Push to `main` or push a `v*` tag to build via `.github/workflows/build.yml`. For signed, in-place updatable release APKs (`Velo-vX.Y.Z.apk`), configure these repository secrets under **Settings → Secrets and variables → Actions**:
+
+- `KEYSTORE_BASE64` — Base64-encoded `.jks` keystore (`upload` alias)
+- `STORE_PASSWORD` — Keystore password
+- `KEY_PASSWORD` — Key password
+
+Local debug build:
+
+```bash
+./gradlew assembleDebug
+```
