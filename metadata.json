@@ -1,0 +1,6 @@
+{
+  "name": "Velo",
+  "description": "Fast, minimal Android YouTube video downloader in Kotlin and Jetpack Compose.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
