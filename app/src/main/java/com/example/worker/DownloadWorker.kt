@@ -23,6 +23,9 @@ import com.example.data.local.DownloadStatus
 import com.example.data.storage.MediaStoreSaver
 import com.example.data.storage.Mp4Muxer
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -133,13 +136,30 @@ class DownloadWorker(
                 val audioFile = File(tempDir, "audio.m4a")
                 val combinedExpected = maxOf(estimatedSizeBytes, expectedVideoBytes + expectedAudioBytes)
 
-                val actualVideoBytes = downloader.downloadFile(streamVideoUrl, videoFile, expectedVideoBytes) { dl, total ->
-                    val grandTotal = maxOf(combinedExpected, total + expectedAudioBytes)
-                    emitProgress(dl, grandTotal, STAGE_DOWNLOADING)
-                }
-                downloader.downloadFile(streamAudioUrl, audioFile, expectedAudioBytes) { dl, total ->
-                    val grandTotal = maxOf(combinedExpected, actualVideoBytes + total)
-                    emitProgress(actualVideoBytes + dl, grandTotal, STAGE_DOWNLOADING)
+                val videoDl = AtomicLong(0L)
+                val audioDl = AtomicLong(0L)
+                val videoTotal = AtomicLong(expectedVideoBytes)
+                val audioTotal = AtomicLong(expectedAudioBytes)
+
+                coroutineScope {
+                    val vJob = async(Dispatchers.IO) {
+                        downloader.downloadFile(streamVideoUrl, videoFile, expectedVideoBytes) { dl, total ->
+                            videoDl.set(dl)
+                            if (total > 0L) videoTotal.set(total)
+                            val grandTotal = maxOf(combinedExpected, videoTotal.get() + audioTotal.get())
+                            emitProgress(dl + audioDl.get(), grandTotal, STAGE_DOWNLOADING)
+                        }
+                    }
+                    val aJob = async(Dispatchers.IO) {
+                        downloader.downloadFile(streamAudioUrl, audioFile, expectedAudioBytes) { dl, total ->
+                            audioDl.set(dl)
+                            if (total > 0L) audioTotal.set(total)
+                            val grandTotal = maxOf(combinedExpected, videoTotal.get() + audioTotal.get())
+                            emitProgress(videoDl.get() + dl, grandTotal, STAGE_DOWNLOADING)
+                        }
+                    }
+                    vJob.await()
+                    aJob.await()
                 }
 
                 emitProgress(combinedExpected, combinedExpected, STAGE_MERGING)

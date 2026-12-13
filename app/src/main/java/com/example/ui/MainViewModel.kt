@@ -62,13 +62,14 @@ data class ActiveDownloadState(
 data class DownloaderUiState(
     val urlInput: String = "",
     val fetchState: FetchState = FetchState.Idle,
-    val selectedHeight: Int? = null,
+    val selectedFormatSelector: String? = null,
     val activeDownload: ActiveDownloadState? = null,
 ) {
     val selectedOption: VideoQualityOption?
         get() {
             val metadata = (fetchState as? FetchState.Success)?.metadata ?: return null
-            return metadata.options.firstOrNull { it.height == selectedHeight }
+            return metadata.options.firstOrNull { it.formatSelector == selectedFormatSelector }
+                ?: metadata.options.lastOrNull { !it.formatSelector.startsWith("av1_") }
                 ?: metadata.options.lastOrNull()
         }
 }
@@ -108,7 +109,7 @@ class MainViewModel(
             it.copy(
                 urlInput = "",
                 fetchState = FetchState.Idle,
-                selectedHeight = null,
+                selectedFormatSelector = null,
             )
         }
     }
@@ -138,7 +139,7 @@ class MainViewModel(
                 it.copy(
                     urlInput = targetUrl,
                     fetchState = FetchState.Loading(isUpdatingExtractor = false),
-                    selectedHeight = null,
+                    selectedFormatSelector = null,
                 )
             }
 
@@ -166,11 +167,14 @@ class MainViewModel(
                             )
                         }
                     } else {
-                        val defaultHeight = metadata.options.maxByOrNull { it.height }?.height
+                        val defaultSelector = metadata.options
+                            .filter { !it.formatSelector.startsWith("av1_") }
+                            .maxByOrNull { it.height }?.formatSelector
+                            ?: metadata.options.maxByOrNull { it.height }?.formatSelector
                         _uiState.update {
                             it.copy(
                                 fetchState = FetchState.Success(metadata),
-                                selectedHeight = defaultHeight,
+                                selectedFormatSelector = defaultSelector,
                             )
                         }
                     }
@@ -184,8 +188,8 @@ class MainViewModel(
         }
     }
 
-    fun selectQuality(height: Int) {
-        _uiState.update { it.copy(selectedHeight = height) }
+    fun selectQuality(formatSelector: String) {
+        _uiState.update { it.copy(selectedFormatSelector = formatSelector) }
     }
 
     fun startDownload() {

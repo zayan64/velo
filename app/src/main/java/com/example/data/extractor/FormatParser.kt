@@ -1,10 +1,13 @@
 package com.example.data.extractor
 
+import android.os.Build
 import org.schabi.newpipe.extractor.MediaFormat
 import org.schabi.newpipe.extractor.stream.AudioStream
 import org.schabi.newpipe.extractor.stream.StreamInfo
 import org.schabi.newpipe.extractor.stream.VideoStream
 import java.util.Locale
+import java.util.concurrent.Callable
+import java.util.concurrent.Executors
 
 data class VideoQualityOption(
     val height: Int,
@@ -32,64 +35,127 @@ data class VideoMetadata(
 
 object FormatParser {
     private val TARGET_HEIGHTS = listOf(360, 480, 720)
+    private val CLEN_REGEX = Regex("""[?&]clen=(\d+)""")
+    private val probePool = Executors.newFixedThreadPool(6)
+
+    private data class Candidate(
+        val height: Int,
+        val formatSelector: String,
+        val codecSummary: String,
+        val videoUrl: String,
+        val audioUrl: String?,
+        val knownVideoBytes: Long,
+        val knownAudioBytes: Long,
+    )
 
     fun fromStreamInfo(sourceUrl: String, info: StreamInfo): VideoMetadata {
         val downloader = NewPipeDownloader.instance
         val audioStreams = info.audioStreams.orEmpty()
         val bestAudio = selectBestAudioStream(audioStreams)
         val audioUrl = bestAudio?.content?.takeIf { it.isNotBlank() }
-        var audioBytes = bestAudio?.itagItem?.contentLength?.takeIf { it > 0L } ?: 0L
-        if (audioBytes <= 0L && audioUrl != null) {
-            audioBytes = downloader.probeContentLength(audioUrl)
-        }
+        val knownAudioBytes = resolveKnownBytes(bestAudio?.itagItem?.contentLength ?: 0L, audioUrl)
 
         val videoOnlyStreams = info.videoOnlyStreams.orEmpty()
         val muxedStreams = info.videoStreams.orEmpty()
 
-        val options = TARGET_HEIGHTS.mapNotNull { targetH ->
-            val dashVideo = selectBestVideoStream(videoOnlyStreams, targetH)
-            val muxedVideo = selectBestVideoStream(muxedStreams, targetH)
+        val candidates = mutableListOf<Candidate>()
 
+        // 1. H.264 + AAC (universal)
+        for (targetH in TARGET_HEIGHTS) {
+            val h264Dash = selectVideoStream(videoOnlyStreams, targetH, preferAv1 = false)
+            val h264Muxed = selectVideoStream(muxedStreams, targetH, preferAv1 = false)
             when {
-                dashVideo != null && dashVideo.content.isNotBlank() && audioUrl != null -> {
-                    var vBytes = dashVideo.itagItem?.contentLength?.takeIf { it > 0L } ?: 0L
-                    if (vBytes <= 0L) {
-                        vBytes = downloader.probeContentLength(dashVideo.content)
-                    }
-                    val total = if (vBytes > 0L && audioBytes > 0L) vBytes + audioBytes else maxOf(vBytes, audioBytes)
-                    VideoQualityOption(
-                        height = targetH,
-                        label = "${targetH}p",
-                        estimatedSizeBytes = total,
-                        formatSelector = "dash_${targetH}p",
-                        codecSummary = "H.264 + AAC",
-                        videoUrl = dashVideo.content,
-                        audioUrl = audioUrl,
-                        videoBytes = vBytes,
-                        audioBytes = audioBytes,
+                h264Dash != null && audioUrl != null -> {
+                    candidates.add(
+                        Candidate(
+                            height = targetH,
+                            formatSelector = "h264_${targetH}p",
+                            codecSummary = "H.264 + AAC",
+                            videoUrl = h264Dash.content,
+                            audioUrl = audioUrl,
+                            knownVideoBytes = resolveKnownBytes(h264Dash.itagItem?.contentLength ?: 0L, h264Dash.content),
+                            knownAudioBytes = knownAudioBytes,
+                        ),
                     )
                 }
 
-                muxedVideo != null && muxedVideo.content.isNotBlank() -> {
-                    var mBytes = muxedVideo.itagItem?.contentLength?.takeIf { it > 0L } ?: 0L
-                    if (mBytes <= 0L) {
-                        mBytes = downloader.probeContentLength(muxedVideo.content)
-                    }
-                    VideoQualityOption(
-                        height = targetH,
-                        label = "${targetH}p",
-                        estimatedSizeBytes = mBytes,
-                        formatSelector = "muxed_${targetH}p",
-                        codecSummary = "MP4 (Muxed)",
-                        videoUrl = muxedVideo.content,
-                        audioUrl = null,
-                        videoBytes = mBytes,
-                        audioBytes = 0L,
+                h264Muxed != null -> {
+                    candidates.add(
+                        Candidate(
+                            height = targetH,
+                            formatSelector = "h264_${targetH}p",
+                            codecSummary = "H.264 (Muxed)",
+                            videoUrl = h264Muxed.content,
+                            audioUrl = null,
+                            knownVideoBytes = resolveKnownBytes(h264Muxed.itagItem?.contentLength ?: 0L, h264Muxed.content),
+                            knownAudioBytes = 0L,
+                        ),
                     )
                 }
-
-                else -> null
             }
+        }
+
+        // 2. AV1 + AAC (compact, Android 10+ MediaMuxer support)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && audioUrl != null) {
+            for (targetH in TARGET_HEIGHTS) {
+                val av1Dash = selectVideoStream(videoOnlyStreams, targetH, preferAv1 = true)
+                if (av1Dash != null) {
+                    candidates.add(
+                        Candidate(
+                            height = targetH,
+                            formatSelector = "av1_${targetH}p",
+                            codecSummary = "AV1 + AAC",
+                            videoUrl = av1Dash.content,
+                            audioUrl = audioUrl,
+                            knownVideoBytes = resolveKnownBytes(av1Dash.itagItem?.contentLength ?: 0L, av1Dash.content),
+                            knownAudioBytes = knownAudioBytes,
+                        ),
+                    )
+                }
+            }
+        }
+
+        // Probe any still-unknown stream sizes in parallel (usually 0 needed thanks to clen=)
+        val urlsToProbe = buildSet {
+            candidates.forEach { c ->
+                if (c.knownVideoBytes <= 0L) add(c.videoUrl)
+                if (c.audioUrl != null && c.knownAudioBytes <= 0L) add(c.audioUrl)
+            }
+        }
+        val probedSizes = if (urlsToProbe.isEmpty()) {
+            emptyMap()
+        } else {
+            val futures = urlsToProbe.associateWith { url ->
+                probePool.submit(Callable { downloader.probeContentLength(url) })
+            }
+            futures.mapValues { (_, f) -> runCatching { f.get() }.getOrDefault(0L) }
+        }
+
+        val options = candidates.map { c ->
+            val vBytes = c.knownVideoBytes.takeIf { it > 0L } ?: (probedSizes[c.videoUrl] ?: 0L)
+            val aBytes = if (c.audioUrl == null) {
+                0L
+            } else {
+                c.knownAudioBytes.takeIf { it > 0L } ?: (probedSizes[c.audioUrl] ?: 0L)
+            }
+            val total = if (c.audioUrl == null) {
+                vBytes
+            } else if (vBytes > 0L && aBytes > 0L) {
+                vBytes + aBytes
+            } else {
+                maxOf(vBytes, aBytes)
+            }
+            VideoQualityOption(
+                height = c.height,
+                label = "${c.height}p",
+                estimatedSizeBytes = total,
+                formatSelector = c.formatSelector,
+                codecSummary = c.codecSummary,
+                videoUrl = c.videoUrl,
+                audioUrl = c.audioUrl,
+                videoBytes = vBytes,
+                audioBytes = aBytes,
+            )
         }
 
         val bestThumb = info.thumbnails.orEmpty().maxByOrNull { it.width * it.height }?.url.orEmpty()
@@ -103,6 +169,12 @@ object FormatParser {
         )
     }
 
+    private fun resolveKnownBytes(itagLength: Long, url: String?): Long {
+        if (itagLength > 0L) return itagLength
+        if (url.isNullOrBlank()) return 0L
+        return CLEN_REGEX.find(url)?.groupValues?.getOrNull(1)?.toLongOrNull() ?: 0L
+    }
+
     private fun selectBestAudioStream(streams: List<AudioStream>): AudioStream? {
         return streams
             .filter { it.isUrl && it.content.isNotBlank() }
@@ -112,18 +184,29 @@ object FormatParser {
             )
     }
 
-    private fun selectBestVideoStream(streams: List<VideoStream>, targetHeight: Int): VideoStream? {
+    private fun selectVideoStream(
+        streams: List<VideoStream>,
+        targetHeight: Int,
+        preferAv1: Boolean,
+    ): VideoStream? {
         val targetRes = "${targetHeight}p"
         return streams
             .filter { stream ->
-                stream.isUrl &&
-                    stream.content.isNotBlank() &&
-                    (stream.resolution.equals(targetRes, ignoreCase = true) ||
-                        stream.resolution.startsWith("${targetHeight}p", ignoreCase = true))
+                if (!stream.isUrl || stream.content.isBlank()) return@filter false
+                val resMatch = stream.resolution.equals(targetRes, ignoreCase = true) ||
+                    stream.resolution.startsWith(targetRes, ignoreCase = true)
+                if (!resMatch) return@filter false
+                val codec = stream.codec.orEmpty().lowercase(Locale.US)
+                if (preferAv1) {
+                    stream.format == MediaFormat.MPEG_4 && codec.startsWith("av01")
+                } else {
+                    stream.format == MediaFormat.MPEG_4 && !codec.startsWith("av01")
+                }
             }
             .maxWithOrNull(
-                compareBy<VideoStream> { if (it.format == MediaFormat.MPEG_4) 3 else 1 }
-                    .thenBy { if (it.codec?.startsWith("avc1", ignoreCase = true) == true) 2 else 1 }
+                compareBy<VideoStream> {
+                    if (!preferAv1 && it.codec?.startsWith("avc1", ignoreCase = true) == true) 2 else 1
+                }
                     .thenBy { it.fps }
                     .thenBy { it.bitrate },
             )

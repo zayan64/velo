@@ -89,7 +89,7 @@ fun MainScreen(
     onUrlChanged: (String) -> Unit,
     onClearUrl: () -> Unit,
     onFetchClick: () -> Unit,
-    onSelectQuality: (Int) -> Unit,
+    onSelectQuality: (String) -> Unit,
     onDownloadClick: () -> Unit,
     onCancelDownload: () -> Unit,
     onOpenSavedVideo: (filePath: String?, contentUri: String?) -> Unit,
@@ -311,7 +311,7 @@ private fun VideoDetailsAndQualitySection(
     metadata: VideoMetadata,
     selectedOption: VideoQualityOption?,
     isDownloadRunning: Boolean,
-    onSelectQuality: (Int) -> Unit,
+    onSelectQuality: (String) -> Unit,
     onDownloadClick: () -> Unit,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -396,20 +396,56 @@ private fun VideoDetailsAndQualitySection(
                 )
             }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                metadata.options.forEach { option ->
-                    val isSelected = selectedOption?.height == option.height
-                    QualityOptionCard(
-                        option = option,
-                        selected = isSelected,
-                        onClick = { onSelectQuality(option.height) },
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("quality_chip_${option.label}"),
+            val h264Options = metadata.options.filter { !it.formatSelector.startsWith("av1_") }
+            val av1Options = metadata.options.filter { it.formatSelector.startsWith("av1_") }
+
+            if (h264Options.isNotEmpty()) {
+                if (av1Options.isNotEmpty()) {
+                    Text(
+                        text = "Standard (H.264)",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    h264Options.forEach { option ->
+                        val isSelected = selectedOption?.formatSelector == option.formatSelector
+                        QualityOptionCard(
+                            option = option,
+                            selected = isSelected,
+                            onClick = { onSelectQuality(option.formatSelector) },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("quality_chip_${option.formatSelector}"),
+                        )
+                    }
+                }
+            }
+
+            if (av1Options.isNotEmpty()) {
+                Text(
+                    text = "Compact (AV1 • Smaller size)",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    av1Options.forEach { option ->
+                        val isSelected = selectedOption?.formatSelector == option.formatSelector
+                        QualityOptionCard(
+                            option = option,
+                            selected = isSelected,
+                            onClick = { onSelectQuality(option.formatSelector) },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("quality_chip_${option.formatSelector}"),
+                        )
+                    }
                 }
             }
         }
@@ -432,7 +468,8 @@ private fun VideoDetailsAndQualitySection(
             Spacer(modifier = Modifier.width(10.dp))
             Text(
                 text = if (selectedOption != null) {
-                    "${stringResource(R.string.action_download)} • ${selectedOption.label} (${selectedOption.formattedSize})"
+                    val codecTag = if (selectedOption.formatSelector.startsWith("av1_")) "AV1" else "H.264"
+                    "${stringResource(R.string.action_download)} • ${selectedOption.label} $codecTag (${selectedOption.formattedSize})"
                 } else {
                     stringResource(R.string.action_download)
                 },
@@ -470,7 +507,7 @@ private fun QualityOptionCard(
         border = BorderStroke(if (selected) 1.5.dp else 1.dp, borderColor),
     ) {
         Column(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
