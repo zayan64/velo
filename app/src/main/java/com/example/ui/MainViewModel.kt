@@ -92,25 +92,9 @@ class MainViewModel(
 
     private var fetchJob: Job? = null
     private var workObserveJob: Job? = null
+    private var liveBusJob: Job? = null
 
     init {
-        viewModelScope.launch {
-            DownloadProgressBus.state.collect { live ->
-                if (live != null) {
-                    _uiState.update { state ->
-                        val active = state.activeDownload ?: return@update state
-                        state.copy(
-                            activeDownload = active.copy(
-                                progress = live.progress,
-                                downloadedBytes = if (live.downloadedBytes > 0L) live.downloadedBytes else (active.totalBytes * live.progress).toLong(),
-                                totalBytes = if (live.totalBytes > 0L) live.totalBytes else active.totalBytes,
-                                speedLabel = live.speedText
-                            )
-                        )
-                    }
-                }
-            }
-        }
         reconnectActiveWorkIfAny()
     }
 
@@ -287,6 +271,26 @@ class MainViewModel(
     }
 
     private fun observeWork(workId: UUID, fallbackTitle: String, fallbackQuality: String) {
+        liveBusJob?.cancel()
+        liveBusJob = viewModelScope.launch {
+            val targetId = workId.toString()
+            DownloadProgressBus.state.collectLatest { live ->
+                if (live == null || live.workId != targetId) return@collectLatest
+                _uiState.update { state ->
+                    val current = state.activeDownload ?: return@update state
+                    if (!current.isRunning || current.workId != workId) return@update state
+                    state.copy(
+                        activeDownload = current.copy(
+                            progressPercent = live.progressPercent,
+                            downloadedMb = live.downloadedMb,
+                            totalMb = if (live.totalMb > 0f) live.totalMb else current.totalMb,
+                            speed = live.speed,
+                            stage = live.stage,
+                        ),
+                    )
+                }
+            }
+        }
         workObserveJob?.cancel()
         workObserveJob = viewModelScope.launch {
             workManager.getWorkInfoByIdFlow(workId).collectLatest { info ->

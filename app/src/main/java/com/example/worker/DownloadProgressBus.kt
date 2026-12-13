@@ -5,13 +5,12 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 data class LiveDownloadProgress(
-    val workId: String = "",
-    val progress: Float = 0f,
-    val downloadedBytes: Long = 0L,
-    val totalBytes: Long = 0L,
-    val speedText: String = "",
-    val etaSeconds: Long = -1L,
-    val stage: String = "Downloading"
+    val workId: String,
+    val progressPercent: Float,
+    val downloadedMb: Float,
+    val totalMb: Float,
+    val speed: String,
+    val stage: String,
 )
 
 object DownloadProgressBus {
@@ -22,7 +21,9 @@ object DownloadProgressBus {
         _state.value = progress
     }
 
-    fun clear() {
-        _state.value = null
+    fun clear(workId: String? = null) {
+        if (workId == null || _state.value?.workId == workId) {
+            _state.value = null
+        }
     }
 }

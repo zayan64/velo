@@ -96,6 +96,8 @@ class DownloadWorker(
                 addOption("-f", formatSelector)
                 addOption("--merge-output-format", "mp4")
                 addOption("--newline")
+                addOption("--progress")
+                addOption("--progress-delta", "0.25")
                 addOption("-o", outputTemplate)
             }
 
@@ -116,15 +118,26 @@ class DownloadWorker(
                 if (parsedLine.totalMb > 0f) {
                     latestTotalMb = parsedLine.totalMb
                 }
-                val clampedPercent = progress.coerceIn(0f, 100f)
+                val effectiveProgress = if (progress >= 0f) progress else parsedLine.percent
+                val clampedPercent = effectiveProgress.coerceIn(0f, 100f)
                 val downloadedMb = if (latestTotalMb > 0f) {
                     (latestTotalMb * (clampedPercent / 100f)).coerceAtMost(latestTotalMb)
                 } else {
                     0f
                 }
 
-                if (now - lastProgressEmitMs >= 200L || stage == STAGE_MERGING || clampedPercent >= 100f) {
+                if (now - lastProgressEmitMs >= 150L || stage == STAGE_MERGING || clampedPercent >= 100f) {
                     lastProgressEmitMs = now
+                    DownloadProgressBus.update(
+                        LiveDownloadProgress(
+                            workId = processId,
+                            progressPercent = clampedPercent,
+                            downloadedMb = downloadedMb,
+                            totalMb = latestTotalMb,
+                            speed = parsedLine.speed,
+                            stage = stage,
+                        ),
+                    )
                     setProgressAsync(
                         workDataOf(
                             KEY_PROGRESS_PERCENT to clampedPercent,
@@ -219,6 +232,7 @@ class DownloadWorker(
             showCompletionNotification(title, success = false, message = message)
             Result.failure(workDataOf(KEY_ERROR_MESSAGE to message))
         } finally {
+            DownloadProgressBus.clear(processId)
             runCatching { tempDir.deleteRecursively() }
         }
     }
@@ -386,11 +400,14 @@ class DownloadWorker(
     }
 
     private data class ParsedProgressLine(
+        val percent: Float,
         val totalMb: Float,
         val speed: String,
     )
 
     private fun parseYtDlpLine(line: String): ParsedProgressLine {
+        val percentMatch = PERCENT_REGEX.find(line)
+        val percent = percentMatch?.groupValues?.getOrNull(1)?.toFloatOrNull() ?: 0f
         val sizeMatch = SIZE_REGEX.find(line)
         val totalMb = if (sizeMatch != null) {
             val value = sizeMatch.groupValues[1].toFloatOrNull() ?: 0f
@@ -405,7 +422,7 @@ class DownloadWorker(
         }
         val speedMatch = SPEED_REGEX.find(line)
         val speed = speedMatch?.groupValues?.getOrNull(1)?.trim().orEmpty()
-        return ParsedProgressLine(totalMb = totalMb, speed = speed)
+        return ParsedProgressLine(percent = percent, totalMb = totalMb, speed = speed)
     }
 
     private fun bytesToMb(bytes: Long): Float {
@@ -440,6 +457,7 @@ class DownloadWorker(
         const val STAGE_MERGING = "MERGING"
         const val STAGE_SAVING = "SAVING"
 
+        private val PERCENT_REGEX = Regex("""(\d{1,3}(?:\.\d+)?)%""")
         private val SIZE_REGEX = Regex("""of\s+~?\s*([\d.]+)\s*([KMG]?i?B)""", RegexOption.IGNORE_CASE)
         private val SPEED_REGEX = Regex("""at\s+([\d.]+\s*[KMG]?i?B/s)""", RegexOption.IGNORE_CASE)
     }
