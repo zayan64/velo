@@ -16,8 +16,8 @@ android {
     applicationId = "com.aistudio.velodownloader.k9m4px"
     minSdk = 24
     targetSdk = 36
-    versionCode = 6
-    versionName = "2.0.0"
+    versionCode = 7
+    versionName = "2.1.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -57,8 +57,8 @@ android {
   }
   compileOptions {
     isCoreLibraryDesugaringEnabled = true
-    sourceCompatibility = JavaVersion.VERSION_11
-    targetCompatibility = JavaVersion.VERSION_11
+    sourceCompatibility = JavaVersion.VERSION_17
+    targetCompatibility = JavaVersion.VERSION_17
   }
   buildFeatures {
     compose = true
@@ -118,7 +118,7 @@ dependencies {
   implementation(libs.androidx.work.runtime.ktx)
   implementation(libs.coil.compose)
   coreLibraryDesugaring("com.android.tools:desugar_jdk_libs_nio:2.1.5")
-  implementation("com.github.teamnewpipe:NewPipeExtractor:v0.26.0")
+  implementation("com.github.teamnewpipe:NewPipeExtractor:v0.27.1")
   implementation(libs.okhttp)
   // implementation(libs.converter.moshi)
   // implementation(libs.firebase.ai)
