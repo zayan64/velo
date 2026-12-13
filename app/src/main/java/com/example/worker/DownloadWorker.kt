@@ -85,9 +85,16 @@ class DownloadWorker(
                 if (now - lastEmitMs < 150L && stage == STAGE_DOWNLOADING && downloadedBytes < totalBytes) return
                 lastEmitMs = now
 
-                val elapsedSec = ((now - startTimeMs).coerceAtLeast(200L)) / 1000.0
-                val mbPerSec = (downloadedBytes / (1024.0 * 1024.0)) / elapsedSec
-                val speedStr = String.format(Locale.US, "%.1f MB/s", mbPerSec)
+                val elapsedSec = ((now - startTimeMs).coerceAtLeast(250L)) / 1000.0
+                val bytesPerSec = downloadedBytes / elapsedSec
+                val mbPerSec = bytesPerSec / (1024.0 * 1024.0)
+                val etaText = if (bytesPerSec > 1024.0 && totalBytes > downloadedBytes) {
+                    val remSec = ((totalBytes - downloadedBytes) / bytesPerSec).toLong().coerceAtLeast(1L)
+                    if (remSec >= 60L) " • ${remSec / 60}m ${remSec % 60}s left" else " • ${remSec}s left"
+                } else {
+                    ""
+                }
+                val speedStr = String.format(Locale.US, "%.1f MB/s%s", mbPerSec, etaText)
                 val totalMb = bytesToMb(totalBytes)
                 val downloadedMb = bytesToMb(downloadedBytes)
                 val percent = if (totalBytes > 0L) {
