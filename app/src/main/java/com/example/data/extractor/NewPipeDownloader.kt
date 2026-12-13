@@ -3,6 +3,7 @@ package com.example.data.extractor
 import okhttp3.ConnectionPool
 import okhttp3.Dispatcher
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.schabi.newpipe.extractor.downloader.Downloader
 import org.schabi.newpipe.extractor.downloader.Request
@@ -11,13 +12,40 @@ import org.schabi.newpipe.extractor.exceptions.ReCaptchaException
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
+import java.io.RandomAccessFile
+import java.util.concurrent.Callable
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 
 class NewPipeDownloader private constructor() : Downloader() {
 
+    // HTTP/2 client for fast NewPipeExtractor metadata/API requests
     val client: OkHttpClient = OkHttpClient.Builder()
-        .dispatcher(Dispatcher().apply { maxRequestsPerHost = 8 })
+        .dispatcher(
+            Dispatcher().apply {
+                maxRequests = 32
+                maxRequestsPerHost = 12
+            },
+        )
         .connectionPool(ConnectionPool(8, 2, TimeUnit.MINUTES))
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(20, TimeUnit.SECONDS)
+        .followRedirects(true)
+        .build()
+
+    // Dedicated HTTP/1.1 client for media downloads so parallel Range chunks open
+    // separate TCP sockets instead of multiplexing onto a single HTTP/2 connection.
+    private val downloadClient: OkHttpClient = OkHttpClient.Builder()
+        .protocols(listOf(Protocol.HTTP_1_1))
+        .dispatcher(
+            Dispatcher().apply {
+                maxRequests = 32
+                maxRequestsPerHost = 16
+            },
+        )
+        .connectionPool(ConnectionPool(16, 2, TimeUnit.MINUTES))
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(20, TimeUnit.SECONDS)
         .followRedirects(true)
@@ -57,31 +85,143 @@ class NewPipeDownloader private constructor() : Downloader() {
         }
     }
 
-    fun probeContentLength(url: String): Long {
-        if (url.isBlank()) return 0L
-        return runCatching {
-            val headReq = okhttp3.Request.Builder()
-                .url(url)
-                .head()
-                .header("User-Agent", USER_AGENT)
-                .build()
-            client.newCall(headReq).execute().use { resp ->
-                val len = resp.header("Content-Length")?.toLongOrNull() ?: 0L
-                if (len > 0L) return@runCatching len
+    fun downloadFile(
+        url: String,
+        destFile: File,
+        expectedTotalBytes: Long,
+        onProgress: (downloadedBytes: Long, totalBytes: Long) -> Unit,
+    ): Long {
+        if (expectedTotalBytes > CHUNK_THRESHOLD_BYTES) {
+            val chunkedResult = runCatching {
+                downloadChunked(url, destFile, expectedTotalBytes, onProgress)
             }
-            val rangeReq = okhttp3.Request.Builder()
-                .url(url)
-                .header("User-Agent", USER_AGENT)
-                .header("Range", "bytes=0-0")
-                .build()
-            client.newCall(rangeReq).execute().use { resp ->
-                val range = resp.header("Content-Range") ?: return@runCatching 0L
-                range.substringAfter("/", "").toLongOrNull() ?: 0L
+            if (chunkedResult.isSuccess) {
+                return chunkedResult.getOrThrow()
             }
-        }.getOrDefault(0L)
+            val err = chunkedResult.exceptionOrNull()
+            if (err is InterruptedException) throw err
+        }
+        return downloadSingleStream(url, destFile, expectedTotalBytes, onProgress)
     }
 
-    fun downloadFile(
+    private fun downloadChunked(
+        url: String,
+        destFile: File,
+        totalBytes: Long,
+        onProgress: (downloadedBytes: Long, totalBytes: Long) -> Unit,
+    ): Long {
+        val ranges = mutableListOf<Pair<Long, Long>>()
+        var offset = 0L
+        while (offset < totalBytes) {
+            val end = minOf(offset + CHUNK_SIZE_BYTES - 1L, totalBytes - 1L)
+            ranges.add(offset to end)
+            offset = end + 1L
+        }
+
+        RandomAccessFile(destFile, "rw").use { raf ->
+            raf.setLength(totalBytes)
+        }
+
+        val nextChunk = AtomicInteger(0)
+        val totalDownloaded = AtomicLong(0L)
+        val workerCount = minOf(PARALLEL_CHUNKS, ranges.size)
+        val pool = Executors.newFixedThreadPool(workerCount)
+
+        try {
+            val tasks = (0 until workerCount).map {
+                Callable<Unit> {
+                    val buffer = ByteArray(128 * 1024)
+                    while (true) {
+                        if (Thread.currentThread().isInterrupted) {
+                            throw InterruptedException("Download cancelled")
+                        }
+                        val idx = nextChunk.getAndIncrement()
+                        if (idx >= ranges.size) break
+                        val (start, end) = ranges[idx]
+                        downloadRangeWithRetry(url, destFile, start, end, buffer) { delta ->
+                            val current = totalDownloaded.addAndGet(delta)
+                            onProgress(current, maxOf(totalBytes, current))
+                        }
+                    }
+                }
+            }
+            val futures = tasks.map { pool.submit(it) }
+            for (future in futures) {
+                try {
+                    future.get()
+                } catch (e: Exception) {
+                    val cause = e.cause
+                    if (cause is InterruptedException) throw cause
+                    if (cause is IOException) throw cause
+                    throw IOException(cause?.message ?: e.message ?: "Chunk download failed", cause ?: e)
+                }
+            }
+            return totalDownloaded.get()
+        } finally {
+            pool.shutdownNow()
+        }
+    }
+
+    private fun downloadRangeWithRetry(
+        url: String,
+        destFile: File,
+        start: Long,
+        end: Long,
+        buffer: ByteArray,
+        onDelta: (Long) -> Unit,
+    ) {
+        var lastError: Exception? = null
+        for (attempt in 0..2) {
+            if (Thread.currentThread().isInterrupted) {
+                throw InterruptedException("Download cancelled")
+            }
+            var writtenThisAttempt = 0L
+            try {
+                val req = okhttp3.Request.Builder()
+                    .url(url)
+                    .header("User-Agent", USER_AGENT)
+                    .header("Accept-Encoding", "identity")
+                    .header("Range", "bytes=$start-$end")
+                    .build()
+
+                downloadClient.newCall(req).execute().use { resp ->
+                    if (resp.code != 206) {
+                        throw IOException("Range unsupported (HTTP ${resp.code})")
+                    }
+                    val body = resp.body ?: throw IOException("Empty range body")
+                    body.byteStream().use { input ->
+                        RandomAccessFile(destFile, "rw").use { raf ->
+                            raf.seek(start)
+                            while (true) {
+                                if (Thread.currentThread().isInterrupted) {
+                                    throw InterruptedException("Download cancelled")
+                                }
+                                val read = input.read(buffer)
+                                if (read == -1) break
+                                raf.write(buffer, 0, read)
+                                writtenThisAttempt += read
+                                onDelta(read.toLong())
+                            }
+                        }
+                    }
+                }
+                return
+            } catch (e: InterruptedException) {
+                throw e
+            } catch (e: Exception) {
+                if (writtenThisAttempt > 0L) {
+                    onDelta(-writtenThisAttempt)
+                }
+                lastError = e
+                if (attempt < 2) {
+                    Thread.sleep(300L * (attempt + 1))
+                }
+            }
+        }
+        throw lastError ?: IOException("Range download failed")
+    }
+
+    private fun downloadSingleStream(
         url: String,
         destFile: File,
         expectedTotalBytes: Long,
@@ -90,15 +230,16 @@ class NewPipeDownloader private constructor() : Downloader() {
         val req = okhttp3.Request.Builder()
             .url(url)
             .header("User-Agent", USER_AGENT)
+            .header("Accept-Encoding", "identity")
             .build()
 
-        client.newCall(req).execute().use { resp ->
+        downloadClient.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) {
                 throw IOException("Download failed with HTTP ${resp.code}")
             }
             val body = resp.body ?: throw IOException("Empty response body")
             val contentLength = body.contentLength().takeIf { it > 0L } ?: expectedTotalBytes
-            val buffer = ByteArray(64 * 1024)
+            val buffer = ByteArray(128 * 1024)
             var downloaded = 0L
 
             body.byteStream().use { input ->
@@ -123,6 +264,9 @@ class NewPipeDownloader private constructor() : Downloader() {
     companion object {
         private const val USER_AGENT =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:128.0) Gecko/20100101 Firefox/128.0"
+        private const val CHUNK_SIZE_BYTES = 1024L * 1024L // 1 MB per Range chunk (stays inside CDN burst)
+        private const val CHUNK_THRESHOLD_BYTES = 1536L * 1024L // 1.5 MB
+        private const val PARALLEL_CHUNKS = 6
 
         val instance: NewPipeDownloader by lazy { NewPipeDownloader() }
     }
