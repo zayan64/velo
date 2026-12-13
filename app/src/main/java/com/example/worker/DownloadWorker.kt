@@ -93,6 +93,7 @@ class DownloadWorker(
         try {
             val request = YoutubeDLRequest(videoUrl).apply {
                 addOption("--no-playlist")
+                addOption("--extractor-args", "youtube:player_client=android_vr,ios,web")
                 addOption("-f", formatSelector)
                 addOption("--merge-output-format", "mp4")
                 addOption("--newline")

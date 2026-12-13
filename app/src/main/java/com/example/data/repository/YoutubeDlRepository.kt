@@ -60,14 +60,16 @@ class YoutubeDlRepository(
             return@withContext Result.failure(IllegalArgumentException("URL cannot be empty"))
         }
 
-        // Fast path: sub-second YouTube InnerTube API lookup without spawning Python
+        // Fast path: sub-second InnerTube API (ANDROID_VR then IOS) without booting Python
         val videoId = extractYouTubeVideoId(url)
         if (videoId != null) {
-            val fastResult = fetchViaInnerTube(videoId, url)
-            if (fastResult.isSuccess) {
-                return@withContext fastResult
-            }
-            Log.d(TAG, "InnerTube fast fetch fallback to yt-dlp: ${fastResult.exceptionOrNull()?.message}")
+            val vrResult = fetchViaInnerTube(videoId, url, InnerTubeClient.ANDROID_VR)
+            if (vrResult.isSuccess) return@withContext vrResult
+
+            val iosResult = fetchViaInnerTube(videoId, url, InnerTubeClient.IOS)
+            if (iosResult.isSuccess) return@withContext iosResult
+
+            Log.d(TAG, "InnerTube fallback to yt-dlp: ${vrResult.exceptionOrNull()?.message} / ${iosResult.exceptionOrNull()?.message}")
         }
 
         val app = context.applicationContext as? VeloApp
@@ -102,37 +104,75 @@ class YoutubeDlRepository(
         return null
     }
 
-    private fun fetchViaInnerTube(videoId: String, originalUrl: String): Result<VideoMetadata> {
+    private enum class InnerTubeClient(
+        val clientName: String,
+        val clientVersion: String,
+        val headerClientId: String,
+        val userAgent: String,
+        val osName: String,
+        val osVersion: String,
+        val deviceMake: String,
+        val deviceModel: String,
+        val androidSdk: Int?,
+    ) {
+        ANDROID_VR(
+            clientName = "ANDROID_VR",
+            clientVersion = "1.60.19",
+            headerClientId = "28",
+            userAgent = "com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
+            osName = "Android",
+            osVersion = "12L",
+            deviceMake = "Oculus",
+            deviceModel = "Quest 3",
+            androidSdk = 32,
+        ),
+        IOS(
+            clientName = "IOS",
+            clientVersion = "19.45.4",
+            headerClientId = "5",
+            userAgent = "com.google.ios.youtube/19.45.4 (iPhone16,2; U; CPU iOS 18_1_0 like Mac OS X;)",
+            osName = "iPhone",
+            osVersion = "18.1.0.22B83",
+            deviceMake = "Apple",
+            deviceModel = "iPhone16,2",
+            androidSdk = null,
+        ),
+    }
+
+    private fun fetchViaInnerTube(
+        videoId: String,
+        originalUrl: String,
+        client: InnerTubeClient,
+    ): Result<VideoMetadata> {
         var conn: HttpURLConnection? = null
         return try {
+            val clientObj = JSONObject().apply {
+                put("clientName", client.clientName)
+                put("clientVersion", client.clientVersion)
+                put("deviceMake", client.deviceMake)
+                put("deviceModel", client.deviceModel)
+                put("osName", client.osName)
+                put("osVersion", client.osVersion)
+                client.androidSdk?.let { put("androidSdkVersion", it) }
+                put("hl", "en")
+                put("gl", "US")
+            }
             val payload = JSONObject().apply {
                 put("videoId", videoId)
-                put(
-                    "context",
-                    JSONObject().apply {
-                        put(
-                            "client",
-                            JSONObject().apply {
-                                put("clientName", "ANDROID")
-                                put("clientVersion", "19.29.37")
-                                put("androidSdkVersion", 34)
-                                put("hl", "en")
-                                put("gl", "US")
-                            },
-                        )
-                    },
-                )
+                put("context", JSONObject().apply { put("client", clientObj) })
+                put("contentCheckOk", true)
+                put("racyCheckOk", true)
             }.toString()
 
             conn = (URL("https://www.youtube.com/youtubei/v1/player?prettyPrint=false").openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
-                connectTimeout = 5000
-                readTimeout = 6000
+                connectTimeout = 3500
+                readTimeout = 4000
                 doOutput = true
                 setRequestProperty("Content-Type", "application/json; charset=utf-8")
-                setRequestProperty("User-Agent", "com.google.android.youtube/19.29.37 (Linux; U; Android 14) gzip")
-                setRequestProperty("X-YouTube-Client-Name", "3")
-                setRequestProperty("X-YouTube-Client-Version", "19.29.37")
+                setRequestProperty("User-Agent", client.userAgent)
+                setRequestProperty("X-YouTube-Client-Name", client.headerClientId)
+                setRequestProperty("X-YouTube-Client-Version", client.clientVersion)
             }
 
             conn.outputStream.use { it.write(payload.toByteArray(Charsets.UTF_8)) }
@@ -244,6 +284,8 @@ class YoutubeDlRepository(
         val request = YoutubeDLRequest(url).apply {
             addOption("--no-playlist")
             addOption("--skip-download")
+            addOption("--socket-timeout", "10")
+            addOption("--extractor-args", "youtube:player_client=android_vr,ios")
         }
         val info = YoutubeDL.getInstance().getInfo(request)
         return FormatParser.parse(url, info)

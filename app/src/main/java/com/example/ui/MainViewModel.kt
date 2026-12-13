@@ -300,11 +300,20 @@ class MainViewModel(
                 val quality = existing?.qualityLabel?.takeIf { it.isNotBlank() } ?: fallbackQuality
 
                 val progress = info.progress
-                val percent = progress.getFloat(DownloadWorker.KEY_PROGRESS_PERCENT, existing?.progressPercent ?: 0f)
-                val downloadedMb = progress.getFloat(DownloadWorker.KEY_DOWNLOADED_MB, existing?.downloadedMb ?: 0f)
-                val totalMb = progress.getFloat(DownloadWorker.KEY_TOTAL_MB, existing?.totalMb ?: 0f)
-                val speed = progress.getString(DownloadWorker.KEY_SPEED) ?: existing?.speed.orEmpty()
-                val stage = progress.getString(DownloadWorker.KEY_STAGE) ?: existing?.stage ?: DownloadWorker.STAGE_PREPARING
+                val workPercent = progress.getFloat(DownloadWorker.KEY_PROGRESS_PERCENT, 0f)
+                val percent = maxOf(workPercent, existing?.progressPercent ?: 0f)
+                val workDownloadedMb = progress.getFloat(DownloadWorker.KEY_DOWNLOADED_MB, 0f)
+                val downloadedMb = maxOf(workDownloadedMb, existing?.downloadedMb ?: 0f)
+                val workTotalMb = progress.getFloat(DownloadWorker.KEY_TOTAL_MB, 0f)
+                val totalMb = if (workTotalMb > 0f) workTotalMb else (existing?.totalMb ?: 0f)
+                val workSpeed = progress.getString(DownloadWorker.KEY_SPEED).orEmpty()
+                val speed = workSpeed.ifBlank { existing?.speed.orEmpty() }
+                val workStage = progress.getString(DownloadWorker.KEY_STAGE)
+                val stage = if (existing != null && existing.progressPercent > 0f && workStage == DownloadWorker.STAGE_PREPARING) {
+                    existing.stage
+                } else {
+                    workStage ?: existing?.stage ?: DownloadWorker.STAGE_PREPARING
+                }
 
                 when (info.state) {
                     WorkInfo.State.ENQUEUED,

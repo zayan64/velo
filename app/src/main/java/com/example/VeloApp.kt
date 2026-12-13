@@ -32,7 +32,6 @@ class VeloApp : Application() {
     private fun initEngineAndScheduleUpdate() {
         appScope.launch {
             ensureEngineInitialized(this@VeloApp)
-            youtubeDlRepository.silentlyUpdateIfStale()
         }
     }
 
