@@ -21,6 +21,7 @@ import com.example.data.extractor.VideoQualityOption
 import com.example.data.local.DownloadHistoryEntity
 import com.example.data.repository.HistoryRepository
 import com.example.data.repository.YoutubeDlRepository
+import com.example.worker.DownloadProgressBus
 import com.example.worker.DownloadWorker
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -93,6 +94,23 @@ class MainViewModel(
     private var workObserveJob: Job? = null
 
     init {
+        viewModelScope.launch {
+            DownloadProgressBus.state.collect { live ->
+                if (live != null) {
+                    _uiState.update { state ->
+                        val active = state.activeDownload ?: return@update state
+                        state.copy(
+                            activeDownload = active.copy(
+                                progress = live.progress,
+                                downloadedBytes = if (live.downloadedBytes > 0L) live.downloadedBytes else (active.totalBytes * live.progress).toLong(),
+                                totalBytes = if (live.totalBytes > 0L) live.totalBytes else active.totalBytes,
+                                speedLabel = live.speedText
+                            )
+                        )
+                    }
+                }
+            }
+        }
         reconnectActiveWorkIfAny()
     }
 
