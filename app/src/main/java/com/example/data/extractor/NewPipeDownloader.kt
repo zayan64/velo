@@ -47,7 +47,7 @@ class NewPipeDownloader private constructor() : Downloader() {
         )
         .connectionPool(ConnectionPool(16, 2, TimeUnit.MINUTES))
         .connectTimeout(10, TimeUnit.SECONDS)
-        .readTimeout(30, TimeUnit.SECONDS)
+        .readTimeout(10, TimeUnit.SECONDS)
         .followRedirects(true)
         .build()
 
@@ -100,6 +100,7 @@ class NewPipeDownloader private constructor() : Downloader() {
             }
             val err = chunkedResult.exceptionOrNull()
             if (err is InterruptedException) throw err
+            if (err?.message?.contains("403") == true) throw err
         }
         return downloadSingleStream(url, destFile, expectedTotalBytes, onProgress)
     }
@@ -124,7 +125,11 @@ class NewPipeDownloader private constructor() : Downloader() {
 
         val nextChunk = AtomicInteger(0)
         val totalDownloaded = AtomicLong(0L)
-        val targetWorkers = if (totalBytes < LARGE_STREAM_BYTES) 2 else PARALLEL_CHUNKS
+        val targetWorkers = when {
+            totalBytes < MEDIUM_STREAM_BYTES -> 2
+            totalBytes < LARGE_STREAM_BYTES -> 4
+            else -> PARALLEL_CHUNKS
+        }
         val workerCount = minOf(targetWorkers, ranges.size)
         val pool = Executors.newFixedThreadPool(workerCount)
 
@@ -180,12 +185,15 @@ class NewPipeDownloader private constructor() : Downloader() {
             }
             var writtenThisAttempt = 0L
             try {
-                val req = okhttp3.Request.Builder()
+                val reqBuilder = okhttp3.Request.Builder()
                     .url(url)
                     .header("User-Agent", USER_AGENT)
                     .header("Accept-Encoding", "identity")
                     .header("Range", "bytes=$start-$end")
-                    .build()
+                if (attempt > 0) {
+                    reqBuilder.header("Connection", "close")
+                }
+                val req = reqBuilder.build()
 
                 downloadClient.newCall(req).execute().use { resp ->
                     if (resp.code != 206) {
@@ -265,9 +273,10 @@ class NewPipeDownloader private constructor() : Downloader() {
     companion object {
         private const val USER_AGENT =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:128.0) Gecko/20100101 Firefox/128.0"
-        private const val CHUNK_SIZE_BYTES = 1536L * 1024L // 1.5 MB chunks stay inside YouTube CDN burst
+        private const val CHUNK_SIZE_BYTES = 1024L * 1024L // 1 MB chunks keep tail balanced & inside CDN burst
         private const val CHUNK_THRESHOLD_BYTES = 2L * 1024L * 1024L
         private const val PARALLEL_CHUNKS = 6
+        private const val MEDIUM_STREAM_BYTES = 5L * 1024L * 1024L
         private const val LARGE_STREAM_BYTES = 25L * 1024L * 1024L
 
         val instance: NewPipeDownloader by lazy { NewPipeDownloader() }

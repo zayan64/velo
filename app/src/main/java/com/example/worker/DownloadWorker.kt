@@ -18,6 +18,7 @@ import com.example.MainActivity
 import com.example.R
 import com.example.VeloApp
 import com.example.data.extractor.NewPipeDownloader
+import com.example.data.repository.YoutubeDlRepository
 import com.example.data.local.DownloadHistoryEntity
 import com.example.data.local.DownloadStatus
 import com.example.data.storage.MediaStoreSaver
@@ -207,73 +208,107 @@ class DownloadWorker(
                 }
             }
 
-            val saved: SavedMediaResult = if (streamAudioUrl == null) {
-                val outFile = File(tempDir, "$safeBaseName.mp4")
-                downloader.downloadFile(streamVideoUrl, outFile, estimatedSizeBytes) { dl, total ->
-                    emitProgress(dl, maxOf(total, estimatedSizeBytes), STAGE_DOWNLOADING)
-                }
-                emitProgress(0L, outFile.length(), STAGE_SAVING)
-                MediaStoreSaver.saveVideoToDownloads(
-                    context = applicationContext,
-                    sourceFile = outFile,
-                    desiredBaseName = safeBaseName,
-                    qualityLabel = qualityLabel,
-                ) { copied, total ->
-                    emitProgress(copied, total, STAGE_SAVING)
-                }
-            } else {
-                val videoFile = File(tempDir, "video.mp4")
-                val audioFile = File(tempDir, "audio.m4a")
-                val combinedExpected = maxOf(estimatedSizeBytes, expectedVideoBytes + expectedAudioBytes)
+            var activeVideoUrl = streamVideoUrl
+            var activeAudioUrl = streamAudioUrl
+            var activeVideoBytes = expectedVideoBytes
+            var activeAudioBytes = expectedAudioBytes
+            var activeEstimatedBytes = estimatedSizeBytes
 
-                val videoDl = AtomicLong(0L)
-                val audioDl = AtomicLong(0L)
-                val videoTotal = AtomicLong(expectedVideoBytes)
-                val audioTotal = AtomicLong(expectedAudioBytes)
-
-                coroutineScope {
-                    val vJob = async(Dispatchers.IO) {
-                        downloader.downloadFile(streamVideoUrl, videoFile, expectedVideoBytes) { dl, total ->
-                            videoDl.set(dl)
-                            if (total > 0L) videoTotal.set(total)
-                            val grandTotal = maxOf(combinedExpected, videoTotal.get() + audioTotal.get())
-                            emitProgress(dl + audioDl.get(), grandTotal, STAGE_DOWNLOADING)
-                        }
+            suspend fun downloadAndSave(): SavedMediaResult {
+                return if (activeAudioUrl == null) {
+                    val outFile = File(tempDir, "$safeBaseName.mp4")
+                    downloader.downloadFile(activeVideoUrl, outFile, activeEstimatedBytes) { dl, total ->
+                        emitProgress(dl, maxOf(total, activeEstimatedBytes), STAGE_DOWNLOADING)
                     }
-                    val aJob = async(Dispatchers.IO) {
-                        downloader.downloadFile(streamAudioUrl, audioFile, expectedAudioBytes) { dl, total ->
-                            audioDl.set(dl)
-                            if (total > 0L) audioTotal.set(total)
-                            val grandTotal = maxOf(combinedExpected, videoTotal.get() + audioTotal.get())
-                            emitProgress(videoDl.get() + dl, grandTotal, STAGE_DOWNLOADING)
-                        }
+                    emitProgress(0L, outFile.length(), STAGE_SAVING)
+                    MediaStoreSaver.saveVideoToDownloads(
+                        context = applicationContext,
+                        sourceFile = outFile,
+                        desiredBaseName = safeBaseName,
+                        qualityLabel = qualityLabel,
+                    ) { copied, total ->
+                        emitProgress(copied, total, STAGE_SAVING)
                     }
-                    vJob.await()
-                    aJob.await()
-                }
+                } else {
+                    val videoFile = File(tempDir, "video.mp4")
+                    val audioFile = File(tempDir, "audio.m4a")
+                    val combinedExpected = maxOf(activeEstimatedBytes, activeVideoBytes + activeAudioBytes)
 
-                val actualCombinedBytes = maxOf(combinedExpected, videoFile.length() + audioFile.length())
-                emitMergeProgress(0f, actualCombinedBytes)
+                    val videoDl = AtomicLong(0L)
+                    val audioDl = AtomicLong(0L)
+                    val videoTotal = AtomicLong(activeVideoBytes)
+                    val audioTotal = AtomicLong(activeAudioBytes)
 
-                val mergedFile = File(tempDir, "$safeBaseName.mp4")
-                Mp4Muxer.mux(
-                    context = applicationContext,
-                    videoFile = videoFile,
-                    audioFile = audioFile,
-                    outputFile = mergedFile,
-                    isAv1 = isAv1,
-                ) { pct ->
-                    emitMergeProgress(pct, actualCombinedBytes)
+                    coroutineScope {
+                        val vJob = async(Dispatchers.IO) {
+                            downloader.downloadFile(activeVideoUrl, videoFile, activeVideoBytes) { dl, total ->
+                                videoDl.set(dl)
+                                if (total > 0L) videoTotal.set(total)
+                                val grandTotal = maxOf(combinedExpected, videoTotal.get() + audioTotal.get())
+                                emitProgress(dl + audioDl.get(), grandTotal, STAGE_DOWNLOADING)
+                            }
+                        }
+                        val aJob = async(Dispatchers.IO) {
+                            downloader.downloadFile(activeAudioUrl!!, audioFile, activeAudioBytes) { dl, total ->
+                                audioDl.set(dl)
+                                if (total > 0L) audioTotal.set(total)
+                                val grandTotal = maxOf(combinedExpected, videoTotal.get() + audioTotal.get())
+                                emitProgress(videoDl.get() + dl, grandTotal, STAGE_DOWNLOADING)
+                            }
+                        }
+                        vJob.await()
+                        aJob.await()
+                    }
+
+                    val actualCombinedBytes = maxOf(combinedExpected, videoFile.length() + audioFile.length())
+                    emitMergeProgress(0f, actualCombinedBytes)
+
+                    val mergedFile = File(tempDir, "$safeBaseName.mp4")
+                    Mp4Muxer.mux(
+                        context = applicationContext,
+                        videoFile = videoFile,
+                        audioFile = audioFile,
+                        outputFile = mergedFile,
+                        isAv1 = isAv1,
+                    ) { pct ->
+                        emitMergeProgress(pct, actualCombinedBytes)
+                    }
+                    emitProgress(0L, mergedFile.length(), STAGE_SAVING)
+                    MediaStoreSaver.saveVideoToDownloads(
+                        context = applicationContext,
+                        sourceFile = mergedFile,
+                        desiredBaseName = safeBaseName,
+                        qualityLabel = qualityLabel,
+                    ) { copied, total ->
+                        emitProgress(copied, total, STAGE_SAVING)
+                    }
                 }
-                emitProgress(0L, mergedFile.length(), STAGE_SAVING)
-                MediaStoreSaver.saveVideoToDownloads(
-                    context = applicationContext,
-                    sourceFile = mergedFile,
-                    desiredBaseName = safeBaseName,
-                    qualityLabel = qualityLabel,
-                ) { copied, total ->
-                    emitProgress(copied, total, STAGE_SAVING)
+            }
+
+            val saved: SavedMediaResult = try {
+                downloadAndSave()
+            } catch (e: Exception) {
+                if (e is CancellationException || e.message?.contains("403") != true) {
+                    throw e
                 }
+                val refreshed = YoutubeDlRepository().fetchVideoMetadata(videoUrl).getOrNull()
+                    ?: throw e
+                val matched = refreshed.options.firstOrNull {
+                    it.label == qualityLabel && it.formatSelector.startsWith("av1_") == isAv1
+                } ?: refreshed.options.firstOrNull { it.label == qualityLabel }
+                    ?: throw e
+
+                activeVideoUrl = matched.videoUrl
+                activeAudioUrl = matched.audioUrl
+                activeVideoBytes = matched.videoBytes
+                activeAudioBytes = matched.audioBytes
+                activeEstimatedBytes = matched.estimatedSizeBytes
+                synchronized(progressLock) {
+                    windowStartMs = System.currentTimeMillis()
+                    windowStartBytes = 0L
+                    smoothedBytesPerSec = 0.0
+                }
+                downloadAndSave()
             }
 
             app.historyRepository.insert(
