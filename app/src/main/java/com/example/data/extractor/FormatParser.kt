@@ -130,11 +130,8 @@ object FormatParser {
 
     private fun selectBestAudioStream(streams: List<AudioStream>): AudioStream? {
         return streams
-            .filter { it.isUrl && it.content.isNotBlank() }
-            .maxWithOrNull(
-                compareBy<AudioStream> { if (it.format == MediaFormat.M4A) 2 else 1 }
-                    .thenBy { it.averageBitrate },
-            )
+            .filter { it.isUrl && it.content.isNotBlank() && it.format == MediaFormat.M4A }
+            .maxByOrNull { it.averageBitrate }
     }
 
     private fun selectVideoStream(

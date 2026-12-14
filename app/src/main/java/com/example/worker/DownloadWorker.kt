@@ -252,38 +252,17 @@ class DownloadWorker(
                 val actualCombinedBytes = maxOf(combinedExpected, videoFile.length() + audioFile.length())
                 emitMergeProgress(0f, actualCombinedBytes)
 
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    val target = MediaStoreSaver.openPendingDownloadsTarget(
-                        context = applicationContext,
-                        desiredBaseName = safeBaseName,
-                        qualityLabel = qualityLabel,
-                    )
-                    try {
-                        Mp4Muxer.muxToFd(
-                            videoFile = videoFile,
-                            audioFile = audioFile,
-                            outputFd = target.pfd.fileDescriptor,
-                        ) { pct ->
-                            emitMergeProgress(pct, actualCombinedBytes)
-                        }
-                        MediaStoreSaver.publishPendingTarget(applicationContext, target)
-                    } catch (e: Exception) {
-                        MediaStoreSaver.abortPendingTarget(applicationContext, target)
-                        throw e
-                    }
-                } else {
-                    val mergedFile = File(tempDir, "$safeBaseName.mp4")
-                    Mp4Muxer.mux(videoFile, audioFile, mergedFile) { pct ->
-                        emitMergeProgress(pct, actualCombinedBytes)
-                    }
-                    emitProgress(mergedFile.length(), mergedFile.length(), STAGE_SAVING)
-                    MediaStoreSaver.saveVideoToDownloads(
-                        context = applicationContext,
-                        sourceFile = mergedFile,
-                        desiredBaseName = safeBaseName,
-                        qualityLabel = qualityLabel,
-                    )
+                val mergedFile = File(tempDir, "$safeBaseName.mp4")
+                Mp4Muxer.mux(videoFile, audioFile, mergedFile) { pct ->
+                    emitMergeProgress(pct, actualCombinedBytes)
                 }
+                emitProgress(mergedFile.length(), mergedFile.length(), STAGE_SAVING)
+                MediaStoreSaver.saveVideoToDownloads(
+                    context = applicationContext,
+                    sourceFile = mergedFile,
+                    desiredBaseName = safeBaseName,
+                    qualityLabel = qualityLabel,
+                )
             }
 
             app.historyRepository.insert(

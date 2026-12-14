@@ -264,9 +264,9 @@ class NewPipeDownloader private constructor() : Downloader() {
     companion object {
         private const val USER_AGENT =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:128.0) Gecko/20100101 Firefox/128.0"
-        private const val CHUNK_SIZE_BYTES = 4L * 1024L * 1024L // 4 MB chunks: fewer roundtrips, fast sequential writes
-        private const val CHUNK_THRESHOLD_BYTES = 4L * 1024L * 1024L
-        private const val PARALLEL_CHUNKS = 8
+        private const val CHUNK_SIZE_BYTES = 1536L * 1024L // 1.5 MB chunks stay inside YouTube CDN burst
+        private const val CHUNK_THRESHOLD_BYTES = 2L * 1024L * 1024L
+        private const val PARALLEL_CHUNKS = 6
 
         val instance: NewPipeDownloader by lazy { NewPipeDownloader() }
     }
