@@ -16,10 +16,14 @@ android {
     applicationId = "com.aistudio.velodownloader.k9m4px"
     minSdk = 24
     targetSdk = 36
-    versionCode = 20
-    versionName = "2.5.1"
+    versionCode = 21
+    versionName = "2.6"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+
+    ndk {
+      abiFilters += listOf("arm64-v8a")
+    }
   }
 
   // Do not remove or modify these signingConfigs. They are necessary for building, installing,
@@ -122,8 +126,6 @@ dependencies {
   implementation("com.github.teamnewpipe:NewPipeExtractor:v0.27.1")
   implementation("androidx.media3:media3-muxer:1.5.1")
   implementation("androidx.media3:media3-common:1.5.1")
-  implementation("org.mp4parser:isoparser:1.9.41")
-  implementation("org.mp4parser:muxer:1.9.41")
   implementation(libs.okhttp)
   // implementation(libs.converter.moshi)
   // implementation(libs.firebase.ai)

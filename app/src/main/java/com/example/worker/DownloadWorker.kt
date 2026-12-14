@@ -133,7 +133,7 @@ class DownloadWorker(
                     } else {
                         0f
                     }
-                    if (now - lastNotificationUpdateMs >= 450L || stage != STAGE_DOWNLOADING) {
+                    if (now - lastNotificationUpdateMs >= 450L || downloadedBytes >= totalBytes) {
                         lastNotificationUpdateMs = now
                         shouldNotify = true
                     }
@@ -151,16 +151,16 @@ class DownloadWorker(
                 )
 
                 if (shouldNotify) {
-                    val statusLine = if (stage == STAGE_MERGING) {
-                        applicationContext.getString(R.string.status_merging)
-                    } else {
-                        buildNotificationProgressText(percent.toInt(), downloadedMb, totalMb, speedStr)
+                    val statusLine = when (stage) {
+                        STAGE_MERGING -> applicationContext.getString(R.string.status_merging)
+                        STAGE_SAVING -> "${applicationContext.getString(R.string.status_saving)} ${percent.toInt()}%"
+                        else -> buildNotificationProgressText(percent.toInt(), downloadedMb, totalMb, speedStr)
                     }
                     setForegroundAsync(
                         createForegroundInfo(
                             title = title,
                             percent = percent.toInt(),
-                            indeterminate = stage != STAGE_DOWNLOADING || percent <= 0f,
+                            indeterminate = (stage != STAGE_DOWNLOADING && stage != STAGE_SAVING) || percent <= 0f,
                             statusText = statusLine,
                         ),
                     )
@@ -212,13 +212,15 @@ class DownloadWorker(
                 downloader.downloadFile(streamVideoUrl, outFile, estimatedSizeBytes) { dl, total ->
                     emitProgress(dl, maxOf(total, estimatedSizeBytes), STAGE_DOWNLOADING)
                 }
-                emitProgress(outFile.length(), outFile.length(), STAGE_SAVING)
+                emitProgress(0L, outFile.length(), STAGE_SAVING)
                 MediaStoreSaver.saveVideoToDownloads(
                     context = applicationContext,
                     sourceFile = outFile,
                     desiredBaseName = safeBaseName,
                     qualityLabel = qualityLabel,
-                )
+                ) { copied, total ->
+                    emitProgress(copied, total, STAGE_SAVING)
+                }
             } else {
                 val videoFile = File(tempDir, "video.mp4")
                 val audioFile = File(tempDir, "audio.m4a")
@@ -255,6 +257,7 @@ class DownloadWorker(
 
                 val mergedFile = File(tempDir, "$safeBaseName.mp4")
                 Mp4Muxer.mux(
+                    context = applicationContext,
                     videoFile = videoFile,
                     audioFile = audioFile,
                     outputFile = mergedFile,
@@ -262,13 +265,15 @@ class DownloadWorker(
                 ) { pct ->
                     emitMergeProgress(pct, actualCombinedBytes)
                 }
-                emitProgress(mergedFile.length(), mergedFile.length(), STAGE_SAVING)
+                emitProgress(0L, mergedFile.length(), STAGE_SAVING)
                 MediaStoreSaver.saveVideoToDownloads(
                     context = applicationContext,
                     sourceFile = mergedFile,
                     desiredBaseName = safeBaseName,
                     qualityLabel = qualityLabel,
-                )
+                ) { copied, total ->
+                    emitProgress(copied, total, STAGE_SAVING)
+                }
             }
 
             app.historyRepository.insert(

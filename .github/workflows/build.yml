@@ -16,6 +16,69 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+      - name: Cache minimal FFmpeg (arm64-v8a)
+        id: ffmpeg-cache
+        uses: actions/cache@v4
+        with:
+          path: app/src/main/jniLibs/arm64-v8a/libffmpeg.so
+          key: ffmpeg-7.1-arm64-v8a-v2
+      - name: Build minimal FFmpeg (arm64-v8a)
+        if: steps.ffmpeg-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          SDK_DIR="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          NDK_DIR=$(ls -d "$SDK_DIR"/ndk/* 2>/dev/null | sort -V | tail -n 1 || true)
+          if [ -z "$NDK_DIR" ]; then
+            yes | "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" "ndk;27.2.12479018" >/dev/null
+            NDK_DIR="$SDK_DIR/ndk/27.2.12479018"
+          fi
+          TOOLCHAIN="$NDK_DIR/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          CC="$TOOLCHAIN/aarch64-linux-android24-clang"
+          AR="$TOOLCHAIN/llvm-ar"
+          RANLIB="$TOOLCHAIN/llvm-ranlib"
+          NM="$TOOLCHAIN/llvm-nm"
+          STRIP="$TOOLCHAIN/llvm-strip"
+
+          WORK_FF=$(mktemp -d)
+          curl -fsSL https://ffmpeg.org/releases/ffmpeg-7.1.tar.xz -o "$WORK_FF/ffmpeg.tar.xz"
+          tar -xf "$WORK_FF/ffmpeg.tar.xz" -C "$WORK_FF"
+          cd "$WORK_FF/ffmpeg-7.1"
+
+          ./configure \
+            --target-os=android \
+            --arch=aarch64 \
+            --enable-cross-compile \
+            --cc="$CC" \
+            --ar="$AR" \
+            --ranlib="$RANLIB" \
+            --nm="$NM" \
+            --strip="$STRIP" \
+            --pkg-config=false \
+            --disable-everything \
+            --disable-doc \
+            --disable-debug \
+            --disable-network \
+            --disable-avdevice \
+            --disable-symver \
+            --disable-asm \
+            --enable-small \
+            --enable-ffmpeg \
+            --disable-ffplay \
+            --disable-ffprobe \
+            --enable-protocol=file,pipe \
+            --enable-demuxer=mov \
+            --enable-muxer=mp4 \
+            --enable-bsf=aac_adtstoasc \
+            --enable-parser=aac,h264,av1 \
+            --extra-cflags="-Os -fPIE" \
+            --extra-ldflags="-fPIE -pie"
+
+          make -j"$(nproc)" ffmpeg
+          "$STRIP" -s ffmpeg
+          mkdir -p "${GITHUB_WORKSPACE}/app/src/main/jniLibs/arm64-v8a"
+          cp ffmpeg "${GITHUB_WORKSPACE}/app/src/main/jniLibs/arm64-v8a/libffmpeg.so"
+          ls -lh "${GITHUB_WORKSPACE}/app/src/main/jniLibs/arm64-v8a/libffmpeg.so"
+          rm -rf "$WORK_FF"
       - uses: gradle/actions/setup-gradle@v4
       - name: Build APK
         env:
@@ -28,8 +91,9 @@ jobs:
           if [ -n "$KEYSTORE_BASE64" ]; then
             echo "$KEYSTORE_BASE64" | base64 -d > "$KEYSTORE_PATH"
             ./gradlew assembleRelease
-            VER="${GITHUB_REF_NAME:-v2.3.0}"
+            VER="${GITHUB_REF_NAME:-v2.6}"
             cp app/build/outputs/apk/release/app-release.apk "app/build/outputs/apk/release/Velo-${VER}.apk"
+            ls -lh "app/build/outputs/apk/release/Velo-${VER}.apk"
           else
             keytool -genkey -v -keystore debug.keystore \
               -storepass android -alias androiddebugkey \

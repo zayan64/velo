@@ -97,6 +97,7 @@ object MediaStoreSaver {
         sourceFile: File,
         desiredBaseName: String,
         qualityLabel: String,
+        onProgress: (copiedBytes: Long, totalBytes: Long) -> Unit = { _, _ -> },
     ): SavedMediaResult {
         if (!sourceFile.exists() || sourceFile.length() <= 0L) {
             throw IOException("Merged video file is missing or empty")
@@ -107,9 +108,9 @@ object MediaStoreSaver {
         val fileSize = sourceFile.length()
 
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            saveViaMediaStoreQPlus(context, sourceFile, fileName, fileSize)
+            saveViaMediaStoreQPlus(context, sourceFile, fileName, fileSize, onProgress)
         } else {
-            saveViaLegacyDownloads(context, sourceFile, fileName, fileSize)
+            saveViaLegacyDownloads(context, sourceFile, fileName, fileSize, onProgress)
         }
     }
 
@@ -118,6 +119,7 @@ object MediaStoreSaver {
         sourceFile: File,
         fileName: String,
         fileSize: Long,
+        onProgress: (copiedBytes: Long, totalBytes: Long) -> Unit,
     ): SavedMediaResult {
         val resolver = context.contentResolver
         val values = ContentValues().apply {
@@ -132,9 +134,7 @@ object MediaStoreSaver {
 
         try {
             resolver.openOutputStream(uri)?.use { out ->
-                sourceFile.inputStream().use { input ->
-                    input.copyTo(out, bufferSize = 256 * 1024)
-                }
+                copyWithProgress(sourceFile, out, fileSize, onProgress)
             } ?: throw IOException("Failed to open MediaStore output stream")
 
             val publishValues = ContentValues().apply {
@@ -159,6 +159,7 @@ object MediaStoreSaver {
         sourceFile: File,
         fileName: String,
         fileSize: Long,
+        onProgress: (copiedBytes: Long, totalBytes: Long) -> Unit,
     ): SavedMediaResult {
         val downloadsDir = Environment.getExternalStoragePublicDirectory(
             Environment.DIRECTORY_DOWNLOADS,
@@ -168,10 +169,8 @@ object MediaStoreSaver {
         }
 
         val destFile = resolveUniqueFile(downloadsDir, fileName)
-        sourceFile.inputStream().use { input ->
-            destFile.outputStream().use { out ->
-                input.copyTo(out, bufferSize = 256 * 1024)
-            }
+        destFile.outputStream().use { out ->
+            copyWithProgress(sourceFile, out, fileSize, onProgress)
         }
 
         MediaScannerConnection.scanFile(
@@ -192,6 +191,36 @@ object MediaStoreSaver {
             contentUri = providerUri.toString(),
             fileSizeBytes = fileSize,
         )
+    }
+
+
+    private fun copyWithProgress(
+        sourceFile: File,
+        out: java.io.OutputStream,
+        totalBytes: Long,
+        onProgress: (copiedBytes: Long, totalBytes: Long) -> Unit,
+    ) {
+        val buffer = ByteArray(256 * 1024)
+        var copied = 0L
+        var lastEmitMs = 0L
+        sourceFile.inputStream().use { input ->
+            while (true) {
+                if (Thread.currentThread().isInterrupted) {
+                    throw InterruptedException("Save cancelled")
+                }
+                val read = input.read(buffer)
+                if (read == -1) break
+                out.write(buffer, 0, read)
+                copied += read
+                val now = System.currentTimeMillis()
+                if (now - lastEmitMs >= 150L) {
+                    lastEmitMs = now
+                    onProgress(copied, totalBytes)
+                }
+            }
+            out.flush()
+        }
+        onProgress(copied, totalBytes)
     }
 
     private fun resolveUniqueFile(dir: File, fileName: String): File {

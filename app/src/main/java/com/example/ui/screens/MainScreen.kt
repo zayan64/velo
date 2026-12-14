@@ -620,7 +620,6 @@ private fun DownloadProgressCard(
 
             if (state.isRunning) {
                 val isIndeterminate = state.stage == DownloadWorker.STAGE_PREPARING ||
-                    state.stage == DownloadWorker.STAGE_SAVING ||
                     state.progressPercent <= 0f
 
                 if (isIndeterminate) {
@@ -648,7 +647,7 @@ private fun DownloadProgressCard(
                     val stageLabel = when (state.stage) {
                         DownloadWorker.STAGE_PREPARING -> stringResource(R.string.status_preparing)
                         DownloadWorker.STAGE_MERGING -> if (state.progressPercent > 0f) "${stringResource(R.string.status_merging)} ${state.progressPercent.toInt()}%" else stringResource(R.string.status_merging)
-                        DownloadWorker.STAGE_SAVING -> stringResource(R.string.status_saving)
+                        DownloadWorker.STAGE_SAVING -> if (state.progressPercent > 0f) "${stringResource(R.string.status_saving)} ${state.progressPercent.toInt()}%" else stringResource(R.string.status_saving)
                         else -> "${state.progressPercent.toInt()}%"
                     }
                     val sizePart = if (state.totalMb > 0f) {

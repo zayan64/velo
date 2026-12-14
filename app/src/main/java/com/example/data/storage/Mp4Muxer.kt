@@ -1,48 +1,40 @@
 package com.example.data.storage
 
+import android.content.Context
 import android.media.MediaCodec
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaMuxer
+import android.os.Build
 import androidx.annotation.OptIn
 import androidx.media3.common.util.MediaFormatUtil
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.muxer.Mp4Muxer as Media3Mp4Muxer
-import org.mp4parser.muxer.Movie
-import org.mp4parser.muxer.builder.DefaultMp4Builder
-import org.mp4parser.muxer.container.mp4.MovieCreator
 import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
 import java.nio.ByteBuffer
-import java.nio.channels.WritableByteChannel
+import kotlin.concurrent.thread
 
 object Mp4Muxer {
-    // mp4parser loads the full MP4 box/sample table into Java heap; keep it for <= 100 MB
-    // streams where it's fastest (~1.4s), and stream larger/long files via Media3 (O(1) RAM).
-    private const val MP4PARSER_MAX_BYTES = 100L * 1024L * 1024L
-
     fun mux(
+        context: Context,
         videoFile: File,
         audioFile: File,
         outputFile: File,
         isAv1: Boolean = false,
         onProgress: (percent: Float) -> Unit = {},
     ) {
-        val totalInputBytes = videoFile.length() + audioFile.length()
-        if (!isAv1 && totalInputBytes <= MP4PARSER_MAX_BYTES) {
-            val mp4ParserOk = runCatching {
-                onProgress(5f)
-                muxWithMp4Parser(videoFile, audioFile, outputFile, onProgress)
-                if (!outputFile.exists() || outputFile.length() <= 0L) {
-                    throw IllegalStateException("mp4parser produced empty output")
-                }
-                onProgress(100f)
+        val ffmpegResult = runCatching {
+            muxWithFfmpeg(context, videoFile, audioFile, outputFile, onProgress)
+            if (!outputFile.exists() || outputFile.length() <= 0L) {
+                throw IllegalStateException("FFmpeg produced empty output")
             }
-            if (mp4ParserOk.isSuccess) return
-            val err = mp4ParserOk.exceptionOrNull()
-            if (err is InterruptedException) throw err
-            runCatching { outputFile.delete() }
         }
+        if (ffmpegResult.isSuccess) return
+        val ffmpegErr = ffmpegResult.exceptionOrNull()
+        if (ffmpegErr is InterruptedException) throw ffmpegErr
+        runCatching { outputFile.delete() }
 
         val media3Result = runCatching {
             muxWithMedia3(videoFile, audioFile, outputFile, onProgress)
@@ -55,57 +47,140 @@ object Mp4Muxer {
         if (media3Err is InterruptedException) throw media3Err
         runCatching { outputFile.delete() }
 
-        // Last-resort framework fallback for non-AV1 streams
-        muxWithFrameworkSequential(videoFile, audioFile, outputFile, onProgress)
+        if (!isAv1) {
+            muxWithFrameworkSequential(videoFile, audioFile, outputFile, onProgress)
+        } else {
+            throw (media3Err ?: ffmpegErr ?: IOException("AV1 muxing failed"))
+        }
     }
 
-    private fun muxWithMp4Parser(
+    private fun muxWithFfmpeg(
+        context: Context,
         videoFile: File,
         audioFile: File,
         outputFile: File,
         onProgress: (percent: Float) -> Unit,
     ) {
-        val videoMovie: Movie = MovieCreator.build(videoFile.absolutePath)
-        val audioMovie: Movie = MovieCreator.build(audioFile.absolutePath)
-        val combined = Movie()
-        videoMovie.tracks.forEach { combined.addTrack(it) }
-        audioMovie.tracks.forEach { combined.addTrack(it) }
-        onProgress(15f)
+        val ffmpegBin = File(context.applicationInfo.nativeLibraryDir, "libffmpeg.so")
+        if (!ffmpegBin.exists() || !ffmpegBin.canExecute()) {
+            throw IllegalStateException("Native FFmpeg binary unavailable")
+        }
 
-        val container = DefaultMp4Builder().build(combined)
-        val expectedBytes = (videoFile.length() + audioFile.length()).coerceAtLeast(1L)
-        FileOutputStream(outputFile).use { fos ->
-            fos.channel.use { fc ->
-                val countingChannel = CountingWritableByteChannel(fc, expectedBytes, onProgress)
-                container.writeContainer(countingChannel)
+        val totalDurationUs = readDurationUs(videoFile).coerceAtLeast(readDurationUs(audioFile))
+        val expectedTotalBytes = (videoFile.length() + audioFile.length()).coerceAtLeast(1L)
+
+        onProgress(1f)
+        val process = ProcessBuilder(
+            ffmpegBin.absolutePath,
+            "-y",
+            "-v", "error",
+            "-i", videoFile.absolutePath,
+            "-i", audioFile.absolutePath,
+            "-c", "copy",
+            "-map", "0:v:0",
+            "-map", "1:a:0",
+            "-progress", "pipe:1",
+            "-nostats",
+            outputFile.absolutePath,
+        ).start()
+
+        val errorBuffer = StringBuilder()
+        val stderrThread = thread(start = true, isDaemon = true, name = "ffmpeg-stderr") {
+            runCatching {
+                process.errorStream.bufferedReader().use { reader ->
+                    var line = reader.readLine()
+                    while (line != null) {
+                        if (errorBuffer.length < 1000) {
+                            errorBuffer.append(line).append('\n')
+                        }
+                        line = reader.readLine()
+                    }
+                }
             }
+        }
+
+        try {
+            var lastEmitMs = 0L
+            process.inputStream.bufferedReader().use { reader ->
+                var line = reader.readLine()
+                while (line != null) {
+                    if (Thread.currentThread().isInterrupted) {
+                        killProcess(process)
+                        throw InterruptedException("Merge cancelled")
+                    }
+                    if (totalDurationUs > 0L && line.startsWith("out_time_us=")) {
+                        val us = line.substringAfter('=').trim().toLongOrNull()
+                        if (us != null && us >= 0L) {
+                            val now = System.currentTimeMillis()
+                            if (now - lastEmitMs >= 150L) {
+                                lastEmitMs = now
+                                val pct = ((us.toDouble() / totalDurationUs.toDouble()) * 98.0 + 1.0)
+                                    .toFloat()
+                                    .coerceIn(1f, 99f)
+                                onProgress(pct)
+                            }
+                        }
+                    } else if (totalDurationUs <= 0L && line.startsWith("total_size=")) {
+                        val bytes = line.substringAfter('=').trim().toLongOrNull()
+                        if (bytes != null && bytes >= 0L) {
+                            val now = System.currentTimeMillis()
+                            if (now - lastEmitMs >= 150L) {
+                                lastEmitMs = now
+                                val pct = ((bytes.toDouble() / expectedTotalBytes.toDouble()) * 98.0 + 1.0)
+                                    .toFloat()
+                                    .coerceIn(1f, 99f)
+                                onProgress(pct)
+                            }
+                        }
+                    }
+                    line = reader.readLine()
+                }
+            }
+
+            if (Thread.currentThread().isInterrupted) {
+                killProcess(process)
+                throw InterruptedException("Merge cancelled")
+            }
+
+            val exitCode = process.waitFor()
+            runCatching { stderrThread.join(500L) }
+            if (exitCode != 0) {
+                throw IOException("FFmpeg failed (exit $exitCode): ${errorBuffer.toString().trim()}")
+            }
+            onProgress(100f)
+        } catch (e: InterruptedException) {
+            killProcess(process)
+            throw e
+        } finally {
+            runCatching { killProcess(process) }
         }
     }
 
-    private class CountingWritableByteChannel(
-        private val delegate: WritableByteChannel,
-        private val expectedTotalBytes: Long,
-        private val onProgress: (percent: Float) -> Unit,
-    ) : WritableByteChannel by delegate {
-        private var writtenBytes = 0L
-        private var lastEmitMs = 0L
 
-        override fun write(src: ByteBuffer): Int {
-            if (Thread.currentThread().isInterrupted) {
-                throw InterruptedException("Merge cancelled")
+    private fun killProcess(process: Process) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            process.destroyForcibly()
+        } else {
+            process.destroy()
+        }
+    }
+
+    private fun readDurationUs(file: File): Long {
+        val extractor = MediaExtractor()
+        return try {
+            extractor.setDataSource(file.absolutePath)
+            var maxUs = 0L
+            for (i in 0 until extractor.trackCount) {
+                val dur = runCatching {
+                    extractor.getTrackFormat(i).getLong(MediaFormat.KEY_DURATION)
+                }.getOrDefault(0L)
+                if (dur > maxUs) maxUs = dur
             }
-            val written = delegate.write(src)
-            if (written > 0) {
-                writtenBytes += written
-                val now = System.currentTimeMillis()
-                if (now - lastEmitMs >= 150L) {
-                    lastEmitMs = now
-                    val fraction = (writtenBytes.toDouble() / expectedTotalBytes.toDouble()).coerceIn(0.0, 1.0)
-                    val pct = (15.0 + fraction * 84.0).toFloat().coerceIn(15f, 99f)
-                    onProgress(pct)
-                }
-            }
-            return written
+            maxUs
+        } catch (_: Exception) {
+            0L
+        } finally {
+            runCatching { extractor.release() }
         }
     }
 
