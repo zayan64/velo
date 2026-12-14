@@ -31,7 +31,7 @@ class NewPipeDownloader private constructor() : Downloader() {
         )
         .connectionPool(ConnectionPool(8, 2, TimeUnit.MINUTES))
         .connectTimeout(10, TimeUnit.SECONDS)
-        .readTimeout(20, TimeUnit.SECONDS)
+        .readTimeout(30, TimeUnit.SECONDS)
         .followRedirects(true)
         .build()
 
@@ -47,7 +47,7 @@ class NewPipeDownloader private constructor() : Downloader() {
         )
         .connectionPool(ConnectionPool(16, 2, TimeUnit.MINUTES))
         .connectTimeout(10, TimeUnit.SECONDS)
-        .readTimeout(20, TimeUnit.SECONDS)
+        .readTimeout(30, TimeUnit.SECONDS)
         .followRedirects(true)
         .build()
 
@@ -124,7 +124,8 @@ class NewPipeDownloader private constructor() : Downloader() {
 
         val nextChunk = AtomicInteger(0)
         val totalDownloaded = AtomicLong(0L)
-        val workerCount = minOf(PARALLEL_CHUNKS, ranges.size)
+        val targetWorkers = if (totalBytes < LARGE_STREAM_BYTES) 2 else PARALLEL_CHUNKS
+        val workerCount = minOf(targetWorkers, ranges.size)
         val pool = Executors.newFixedThreadPool(workerCount)
 
         try {
@@ -173,7 +174,7 @@ class NewPipeDownloader private constructor() : Downloader() {
         onDelta: (Long) -> Unit,
     ) {
         var lastError: Exception? = null
-        for (attempt in 0..2) {
+        for (attempt in 0..3) {
             if (Thread.currentThread().isInterrupted) {
                 throw InterruptedException("Download cancelled")
             }
@@ -213,8 +214,8 @@ class NewPipeDownloader private constructor() : Downloader() {
                     onDelta(-writtenThisAttempt)
                 }
                 lastError = e
-                if (attempt < 2) {
-                    Thread.sleep(300L * (attempt + 1))
+                if (attempt < 3) {
+                    Thread.sleep(400L * (1 shl attempt))
                 }
             }
         }
@@ -267,6 +268,7 @@ class NewPipeDownloader private constructor() : Downloader() {
         private const val CHUNK_SIZE_BYTES = 1536L * 1024L // 1.5 MB chunks stay inside YouTube CDN burst
         private const val CHUNK_THRESHOLD_BYTES = 2L * 1024L * 1024L
         private const val PARALLEL_CHUNKS = 6
+        private const val LARGE_STREAM_BYTES = 25L * 1024L * 1024L
 
         val instance: NewPipeDownloader by lazy { NewPipeDownloader() }
     }

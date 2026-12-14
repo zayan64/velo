@@ -14,6 +14,7 @@ import org.mp4parser.muxer.container.mp4.MovieCreator
 import java.io.File
 import java.io.FileOutputStream
 import java.nio.ByteBuffer
+import java.nio.channels.WritableByteChannel
 
 object Mp4Muxer {
     fun mux(
@@ -25,8 +26,8 @@ object Mp4Muxer {
     ) {
         if (!isAv1) {
             val mp4ParserOk = runCatching {
-                onProgress(15f)
-                muxWithMp4Parser(videoFile, audioFile, outputFile)
+                onProgress(5f)
+                muxWithMp4Parser(videoFile, audioFile, outputFile, onProgress)
                 if (!outputFile.exists() || outputFile.length() <= 0L) {
                     throw IllegalStateException("mp4parser produced empty output")
                 }
@@ -53,17 +54,53 @@ object Mp4Muxer {
         muxWithFrameworkSequential(videoFile, audioFile, outputFile, onProgress)
     }
 
-    private fun muxWithMp4Parser(videoFile: File, audioFile: File, outputFile: File) {
+    private fun muxWithMp4Parser(
+        videoFile: File,
+        audioFile: File,
+        outputFile: File,
+        onProgress: (percent: Float) -> Unit,
+    ) {
         val videoMovie: Movie = MovieCreator.build(videoFile.absolutePath)
         val audioMovie: Movie = MovieCreator.build(audioFile.absolutePath)
         val combined = Movie()
         videoMovie.tracks.forEach { combined.addTrack(it) }
         audioMovie.tracks.forEach { combined.addTrack(it) }
+        onProgress(15f)
+
         val container = DefaultMp4Builder().build(combined)
+        val expectedBytes = (videoFile.length() + audioFile.length()).coerceAtLeast(1L)
         FileOutputStream(outputFile).use { fos ->
             fos.channel.use { fc ->
-                container.writeContainer(fc)
+                val countingChannel = CountingWritableByteChannel(fc, expectedBytes, onProgress)
+                container.writeContainer(countingChannel)
             }
+        }
+    }
+
+    private class CountingWritableByteChannel(
+        private val delegate: WritableByteChannel,
+        private val expectedTotalBytes: Long,
+        private val onProgress: (percent: Float) -> Unit,
+    ) : WritableByteChannel by delegate {
+        private var writtenBytes = 0L
+        private var lastEmitMs = 0L
+
+        override fun write(src: ByteBuffer): Int {
+            if (Thread.currentThread().isInterrupted) {
+                throw InterruptedException("Merge cancelled")
+            }
+            val written = delegate.write(src)
+            if (written > 0) {
+                writtenBytes += written
+                val now = System.currentTimeMillis()
+                if (now - lastEmitMs >= 150L) {
+                    lastEmitMs = now
+                    val fraction = (writtenBytes.toDouble() / expectedTotalBytes.toDouble()).coerceIn(0.0, 1.0)
+                    val pct = (15.0 + fraction * 84.0).toFloat().coerceIn(15f, 99f)
+                    onProgress(pct)
+                }
+            }
+            return written
         }
     }
 
