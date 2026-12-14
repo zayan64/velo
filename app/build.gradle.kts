@@ -16,8 +16,8 @@ android {
     applicationId = "com.aistudio.velodownloader.k9m4px"
     minSdk = 24
     targetSdk = 36
-    versionCode = 14
-    versionName = "2.3.5"
+    versionCode = 15
+    versionName = "2.3.6-bench"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -120,6 +120,10 @@ dependencies {
   implementation(libs.coil.compose)
   coreLibraryDesugaring("com.android.tools:desugar_jdk_libs_nio:2.1.5")
   implementation("com.github.teamnewpipe:NewPipeExtractor:v0.27.1")
+  implementation("androidx.media3:media3-muxer:1.5.1")
+  implementation("androidx.media3:media3-common:1.5.1")
+  implementation("org.mp4parser:isoparser:1.9.41")
+  implementation("org.mp4parser:muxer:1.9.41")
   implementation(libs.okhttp)
   // implementation(libs.converter.moshi)
   // implementation(libs.firebase.ai)

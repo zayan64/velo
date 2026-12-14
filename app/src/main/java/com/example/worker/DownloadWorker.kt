@@ -21,7 +21,7 @@ import com.example.data.extractor.NewPipeDownloader
 import com.example.data.local.DownloadHistoryEntity
 import com.example.data.local.DownloadStatus
 import com.example.data.storage.MediaStoreSaver
-import com.example.data.storage.Mp4Muxer
+import com.example.data.storage.MuxerBenchmark
 import com.example.data.storage.SavedMediaResult
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -75,6 +75,7 @@ class DownloadWorker(
         val tempDir = File(applicationContext.cacheDir, "dl_$processId").apply { mkdirs() }
         val safeBaseName = MediaStoreSaver.sanitizeFilename(title)
         val downloader = NewPipeDownloader.instance
+        var benchmarkReport: String? = null
 
         try {
             val progressLock = Any()
@@ -252,14 +253,29 @@ class DownloadWorker(
                 val actualCombinedBytes = maxOf(combinedExpected, videoFile.length() + audioFile.length())
                 emitMergeProgress(0f, actualCombinedBytes)
 
-                val mergedFile = File(tempDir, "$safeBaseName.mp4")
-                Mp4Muxer.mux(videoFile, audioFile, mergedFile) { pct ->
-                    emitMergeProgress(pct, actualCombinedBytes)
+                val bench = MuxerBenchmark.runAll(
+                    videoFile = videoFile,
+                    audioFile = audioFile,
+                    tempDir = tempDir,
+                    safeBaseName = safeBaseName,
+                ) { status ->
+                    DownloadProgressBus.update(
+                        LiveDownloadProgress(
+                            workId = processId,
+                            progressPercent = 0f,
+                            downloadedMb = bytesToMb(actualCombinedBytes),
+                            totalMb = bytesToMb(actualCombinedBytes),
+                            speed = status,
+                            stage = STAGE_MERGING,
+                        ),
+                    )
                 }
-                emitProgress(mergedFile.length(), mergedFile.length(), STAGE_SAVING)
+                Log.i(TAG, "Muxer Benchmark Results:\n${bench.report}")
+                benchmarkReport = bench.report
+                emitProgress(bench.winningFile.length(), bench.winningFile.length(), STAGE_SAVING)
                 MediaStoreSaver.saveVideoToDownloads(
                     context = applicationContext,
-                    sourceFile = mergedFile,
+                    sourceFile = bench.winningFile,
                     desiredBaseName = safeBaseName,
                     qualityLabel = qualityLabel,
                 )
@@ -286,6 +302,7 @@ class DownloadWorker(
                     KEY_RESULT_FILE_PATH to saved.displayPath,
                     KEY_RESULT_CONTENT_URI to saved.contentUri,
                     KEY_RESULT_FILE_SIZE to saved.fileSizeBytes,
+                    KEY_BENCHMARK_REPORT to benchmarkReport,
                 ),
             )
         } catch (cancelled: CancellationException) {
@@ -464,6 +481,7 @@ class DownloadWorker(
         const val KEY_RESULT_CONTENT_URI = "result_content_uri"
         const val KEY_RESULT_FILE_SIZE = "result_file_size"
         const val KEY_ERROR_MESSAGE = "error_message"
+        const val KEY_BENCHMARK_REPORT = "benchmark_report"
 
         const val STAGE_PREPARING = "PREPARING"
         const val STAGE_DOWNLOADING = "DOWNLOADING"

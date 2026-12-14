@@ -27,3 +27,9 @@
 -dontwarn okhttp3.**
 -dontwarn okio.**
 -dontwarn javax.annotation.**
+
+# Benchmark muxers (mp4parser & Media3)
+-keep class org.mp4parser.** { *; }
+-dontwarn org.mp4parser.**
+-dontwarn org.aspectj.**
+-dontwarn androidx.media3.**

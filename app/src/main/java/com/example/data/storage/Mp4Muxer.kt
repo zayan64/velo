@@ -4,10 +4,7 @@ import android.media.MediaCodec
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaMuxer
-import android.os.Build
-import androidx.annotation.RequiresApi
 import java.io.File
-import java.io.FileDescriptor
 import java.nio.ByteBuffer
 
 object Mp4Muxer {
@@ -17,29 +14,9 @@ object Mp4Muxer {
         outputFile: File,
         onProgress: (percent: Float) -> Unit = {},
     ) {
-        val muxer = MediaMuxer(outputFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
-        muxInternal(videoFile, audioFile, muxer, onProgress)
-    }
-
-    @RequiresApi(Build.VERSION_CODES.O)
-    fun muxToFd(
-        videoFile: File,
-        audioFile: File,
-        outputFd: FileDescriptor,
-        onProgress: (percent: Float) -> Unit = {},
-    ) {
-        val muxer = MediaMuxer(outputFd, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
-        muxInternal(videoFile, audioFile, muxer, onProgress)
-    }
-
-    private fun muxInternal(
-        videoFile: File,
-        audioFile: File,
-        muxer: MediaMuxer,
-        onProgress: (percent: Float) -> Unit,
-    ) {
         val videoExtractor = MediaExtractor()
         val audioExtractor = MediaExtractor()
+        var muxer: MediaMuxer? = null
 
         try {
             videoExtractor.setDataSource(videoFile.absolutePath)
@@ -61,6 +38,7 @@ object Mp4Muxer {
                 runCatching { audioFormat.getLong(MediaFormat.KEY_DURATION) }.getOrDefault(0L),
             )
 
+            muxer = MediaMuxer(outputFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
             val outVideoTrack = muxer.addTrack(videoFormat)
             val outAudioTrack = muxer.addTrack(audioFormat)
             muxer.start()
@@ -72,8 +50,6 @@ object Mp4Muxer {
             var hasAudio = audioExtractor.sampleTrackIndex >= 0
             var lastProgressMs = 0L
 
-            // Interleave video and audio samples chronologically to avoid MPEG4Writer
-            // buffering/reordering huge multi-hour track gaps.
             while (hasVideo || hasAudio) {
                 if (Thread.currentThread().isInterrupted) {
                     throw InterruptedException("Merge cancelled")
@@ -120,8 +96,8 @@ object Mp4Muxer {
             }
             onProgress(100f)
         } finally {
-            runCatching { muxer.stop() }
-            runCatching { muxer.release() }
+            runCatching { muxer?.stop() }
+            runCatching { muxer?.release() }
             runCatching { videoExtractor.release() }
             runCatching { audioExtractor.release() }
         }
