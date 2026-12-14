@@ -130,17 +130,19 @@ class NewPipeDownloader private constructor() : Downloader() {
         try {
             val tasks = (0 until workerCount).map {
                 Callable<Unit> {
-                    val buffer = ByteArray(128 * 1024)
-                    while (true) {
-                        if (Thread.currentThread().isInterrupted) {
-                            throw InterruptedException("Download cancelled")
-                        }
-                        val idx = nextChunk.getAndIncrement()
-                        if (idx >= ranges.size) break
-                        val (start, end) = ranges[idx]
-                        downloadRangeWithRetry(url, destFile, start, end, buffer) { delta ->
-                            val current = totalDownloaded.addAndGet(delta)
-                            onProgress(current, maxOf(totalBytes, current))
+                    val buffer = ByteArray(256 * 1024)
+                    RandomAccessFile(destFile, "rw").use { raf ->
+                        while (true) {
+                            if (Thread.currentThread().isInterrupted) {
+                                throw InterruptedException("Download cancelled")
+                            }
+                            val idx = nextChunk.getAndIncrement()
+                            if (idx >= ranges.size) break
+                            val (start, end) = ranges[idx]
+                            downloadRangeWithRetry(url, raf, start, end, buffer) { delta ->
+                                val current = totalDownloaded.addAndGet(delta)
+                                onProgress(current, maxOf(totalBytes, current))
+                            }
                         }
                     }
                 }
@@ -164,7 +166,7 @@ class NewPipeDownloader private constructor() : Downloader() {
 
     private fun downloadRangeWithRetry(
         url: String,
-        destFile: File,
+        raf: RandomAccessFile,
         start: Long,
         end: Long,
         buffer: ByteArray,
@@ -190,18 +192,16 @@ class NewPipeDownloader private constructor() : Downloader() {
                     }
                     val body = resp.body ?: throw IOException("Empty range body")
                     body.byteStream().use { input ->
-                        RandomAccessFile(destFile, "rw").use { raf ->
-                            raf.seek(start)
-                            while (true) {
-                                if (Thread.currentThread().isInterrupted) {
-                                    throw InterruptedException("Download cancelled")
-                                }
-                                val read = input.read(buffer)
-                                if (read == -1) break
-                                raf.write(buffer, 0, read)
-                                writtenThisAttempt += read
-                                onDelta(read.toLong())
+                        raf.seek(start)
+                        while (true) {
+                            if (Thread.currentThread().isInterrupted) {
+                                throw InterruptedException("Download cancelled")
                             }
+                            val read = input.read(buffer)
+                            if (read == -1) break
+                            raf.write(buffer, 0, read)
+                            writtenThisAttempt += read
+                            onDelta(read.toLong())
                         }
                     }
                 }
@@ -239,7 +239,7 @@ class NewPipeDownloader private constructor() : Downloader() {
             }
             val body = resp.body ?: throw IOException("Empty response body")
             val contentLength = body.contentLength().takeIf { it > 0L } ?: expectedTotalBytes
-            val buffer = ByteArray(128 * 1024)
+            val buffer = ByteArray(256 * 1024)
             var downloaded = 0L
 
             body.byteStream().use { input ->
@@ -264,9 +264,9 @@ class NewPipeDownloader private constructor() : Downloader() {
     companion object {
         private const val USER_AGENT =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:128.0) Gecko/20100101 Firefox/128.0"
-        private const val CHUNK_SIZE_BYTES = 1024L * 1024L // 1 MB per Range chunk (stays inside CDN burst)
-        private const val CHUNK_THRESHOLD_BYTES = 1536L * 1024L // 1.5 MB
-        private const val PARALLEL_CHUNKS = 6
+        private const val CHUNK_SIZE_BYTES = 4L * 1024L * 1024L // 4 MB chunks: fewer roundtrips, fast sequential writes
+        private const val CHUNK_THRESHOLD_BYTES = 4L * 1024L * 1024L
+        private const val PARALLEL_CHUNKS = 8
 
         val instance: NewPipeDownloader by lazy { NewPipeDownloader() }
     }

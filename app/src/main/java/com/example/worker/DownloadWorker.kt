@@ -22,14 +22,15 @@ import com.example.data.local.DownloadHistoryEntity
 import com.example.data.local.DownloadStatus
 import com.example.data.storage.MediaStoreSaver
 import com.example.data.storage.Mp4Muxer
+import com.example.data.storage.SavedMediaResult
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
-import java.util.concurrent.atomic.AtomicLong
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicLong
 
 class DownloadWorker(
     appContext: Context,
@@ -60,7 +61,6 @@ class DownloadWorker(
         }
 
         ensureNotificationChannel()
-        val initialTotalMb = bytesToMb(estimatedSizeBytes)
         setForeground(
             createForegroundInfo(
                 title = title,
@@ -77,30 +77,65 @@ class DownloadWorker(
         val downloader = NewPipeDownloader.instance
 
         try {
-            val startTimeMs = System.currentTimeMillis()
+            val progressLock = Any()
+            var windowStartMs = System.currentTimeMillis()
+            var windowStartBytes = 0L
+            var smoothedBytesPerSec = 0.0
             var lastEmitMs = 0L
 
             fun emitProgress(downloadedBytes: Long, totalBytes: Long, stage: String) {
                 val now = System.currentTimeMillis()
-                if (now - lastEmitMs < 150L && stage == STAGE_DOWNLOADING && downloadedBytes < totalBytes) return
-                lastEmitMs = now
+                var speedStr = ""
+                var totalMb = 0f
+                var downloadedMb = 0f
+                var percent = 0f
+                var shouldNotify = false
 
-                val elapsedSec = ((now - startTimeMs).coerceAtLeast(250L)) / 1000.0
-                val bytesPerSec = downloadedBytes / elapsedSec
-                val mbPerSec = bytesPerSec / (1024.0 * 1024.0)
-                val etaText = if (bytesPerSec > 1024.0 && totalBytes > downloadedBytes) {
-                    val remSec = ((totalBytes - downloadedBytes) / bytesPerSec).toLong().coerceAtLeast(1L)
-                    if (remSec >= 60L) " • ${remSec / 60}m ${remSec % 60}s left" else " • ${remSec}s left"
-                } else {
-                    ""
-                }
-                val speedStr = String.format(Locale.US, "%.1f MB/s%s", mbPerSec, etaText)
-                val totalMb = bytesToMb(totalBytes)
-                val downloadedMb = bytesToMb(downloadedBytes)
-                val percent = if (totalBytes > 0L) {
-                    ((downloadedBytes.toDouble() / totalBytes.toDouble()) * 100.0).toFloat().coerceIn(0f, 100f)
-                } else {
-                    0f
+                synchronized(progressLock) {
+                    if (now - lastEmitMs < 150L && stage == STAGE_DOWNLOADING && downloadedBytes < totalBytes) {
+                        return
+                    }
+                    lastEmitMs = now
+
+                    val windowElapsedMs = now - windowStartMs
+                    if (windowElapsedMs >= 1000L && downloadedBytes >= windowStartBytes) {
+                        val instBps = ((downloadedBytes - windowStartBytes) * 1000.0) / windowElapsedMs.toDouble()
+                        smoothedBytesPerSec = if (smoothedBytesPerSec <= 0.0) {
+                            instBps
+                        } else {
+                            smoothedBytesPerSec * 0.35 + instBps * 0.65
+                        }
+                        if (windowElapsedMs >= 1500L) {
+                            windowStartMs = now
+                            windowStartBytes = downloadedBytes
+                        }
+                    } else if (smoothedBytesPerSec <= 0.0 && windowElapsedMs >= 200L) {
+                        smoothedBytesPerSec = (downloadedBytes * 1000.0) / windowElapsedMs.toDouble()
+                    }
+
+                    val mbPerSec = smoothedBytesPerSec / (1024.0 * 1024.0)
+                    val etaText = if (smoothedBytesPerSec > 1024.0 && totalBytes > downloadedBytes) {
+                        val remSec = ((totalBytes - downloadedBytes) / smoothedBytesPerSec).toLong().coerceAtLeast(1L)
+                        if (remSec >= 60L) " • ${remSec / 60}m ${remSec % 60}s left" else " • ${remSec}s left"
+                    } else {
+                        ""
+                    }
+                    speedStr = if (stage == STAGE_DOWNLOADING) {
+                        String.format(Locale.US, "%.1f MB/s%s", mbPerSec, etaText)
+                    } else {
+                        ""
+                    }
+                    totalMb = bytesToMb(totalBytes)
+                    downloadedMb = bytesToMb(downloadedBytes)
+                    percent = if (totalBytes > 0L) {
+                        ((downloadedBytes.toDouble() / totalBytes.toDouble()) * 100.0).toFloat().coerceIn(0f, 100f)
+                    } else {
+                        0f
+                    }
+                    if (now - lastNotificationUpdateMs >= 450L || stage != STAGE_DOWNLOADING) {
+                        lastNotificationUpdateMs = now
+                        shouldNotify = true
+                    }
                 }
 
                 DownloadProgressBus.update(
@@ -114,8 +149,7 @@ class DownloadWorker(
                     ),
                 )
 
-                if (now - lastNotificationUpdateMs >= 450L || stage != STAGE_DOWNLOADING) {
-                    lastNotificationUpdateMs = now
+                if (shouldNotify) {
                     val statusLine = if (stage == STAGE_MERGING) {
                         applicationContext.getString(R.string.status_merging)
                     } else {
@@ -132,12 +166,58 @@ class DownloadWorker(
                 }
             }
 
-            val finalMp4: File = if (streamAudioUrl == null) {
+            fun emitMergeProgress(mergePercent: Float, totalBytes: Long) {
+                val now = System.currentTimeMillis()
+                val totalMb = bytesToMb(totalBytes)
+                val pct = mergePercent.coerceIn(0f, 100f)
+
+                DownloadProgressBus.update(
+                    LiveDownloadProgress(
+                        workId = processId,
+                        progressPercent = pct,
+                        downloadedMb = totalMb,
+                        totalMb = totalMb,
+                        speed = "",
+                        stage = STAGE_MERGING,
+                    ),
+                )
+
+                var shouldNotify = false
+                synchronized(progressLock) {
+                    if (now - lastNotificationUpdateMs >= 450L || pct >= 100f) {
+                        lastNotificationUpdateMs = now
+                        shouldNotify = true
+                    }
+                }
+                if (shouldNotify) {
+                    val label = if (pct > 0f) {
+                        "${applicationContext.getString(R.string.status_merging)} ${pct.toInt()}%"
+                    } else {
+                        applicationContext.getString(R.string.status_merging)
+                    }
+                    setForegroundAsync(
+                        createForegroundInfo(
+                            title = title,
+                            percent = pct.toInt(),
+                            indeterminate = pct <= 0f,
+                            statusText = label,
+                        ),
+                    )
+                }
+            }
+
+            val saved: SavedMediaResult = if (streamAudioUrl == null) {
                 val outFile = File(tempDir, "$safeBaseName.mp4")
                 downloader.downloadFile(streamVideoUrl, outFile, estimatedSizeBytes) { dl, total ->
                     emitProgress(dl, maxOf(total, estimatedSizeBytes), STAGE_DOWNLOADING)
                 }
-                outFile
+                emitProgress(outFile.length(), outFile.length(), STAGE_SAVING)
+                MediaStoreSaver.saveVideoToDownloads(
+                    context = applicationContext,
+                    sourceFile = outFile,
+                    desiredBaseName = safeBaseName,
+                    qualityLabel = qualityLabel,
+                )
             } else {
                 val videoFile = File(tempDir, "video.mp4")
                 val audioFile = File(tempDir, "audio.m4a")
@@ -169,19 +249,42 @@ class DownloadWorker(
                     aJob.await()
                 }
 
-                emitProgress(combinedExpected, combinedExpected, STAGE_MERGING)
-                val mergedFile = File(tempDir, "$safeBaseName.mp4")
-                Mp4Muxer.mux(videoFile, audioFile, mergedFile)
-                mergedFile
-            }
+                val actualCombinedBytes = maxOf(combinedExpected, videoFile.length() + audioFile.length())
+                emitMergeProgress(0f, actualCombinedBytes)
 
-            emitProgress(finalMp4.length(), finalMp4.length(), STAGE_SAVING)
-            val saved = MediaStoreSaver.saveVideoToDownloads(
-                context = applicationContext,
-                sourceFile = finalMp4,
-                desiredBaseName = safeBaseName,
-                qualityLabel = qualityLabel,
-            )
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    val target = MediaStoreSaver.openPendingDownloadsTarget(
+                        context = applicationContext,
+                        desiredBaseName = safeBaseName,
+                        qualityLabel = qualityLabel,
+                    )
+                    try {
+                        Mp4Muxer.muxToFd(
+                            videoFile = videoFile,
+                            audioFile = audioFile,
+                            outputFd = target.pfd.fileDescriptor,
+                        ) { pct ->
+                            emitMergeProgress(pct, actualCombinedBytes)
+                        }
+                        MediaStoreSaver.publishPendingTarget(applicationContext, target)
+                    } catch (e: Exception) {
+                        MediaStoreSaver.abortPendingTarget(applicationContext, target)
+                        throw e
+                    }
+                } else {
+                    val mergedFile = File(tempDir, "$safeBaseName.mp4")
+                    Mp4Muxer.mux(videoFile, audioFile, mergedFile) { pct ->
+                        emitMergeProgress(pct, actualCombinedBytes)
+                    }
+                    emitProgress(mergedFile.length(), mergedFile.length(), STAGE_SAVING)
+                    MediaStoreSaver.saveVideoToDownloads(
+                        context = applicationContext,
+                        sourceFile = mergedFile,
+                        desiredBaseName = safeBaseName,
+                        qualityLabel = qualityLabel,
+                    )
+                }
+            }
 
             app.historyRepository.insert(
                 DownloadHistoryEntity(
