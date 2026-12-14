@@ -4,7 +4,15 @@ import android.media.MediaCodec
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaMuxer
+import androidx.annotation.OptIn
+import androidx.media3.common.util.MediaFormatUtil
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.muxer.Mp4Muxer as Media3Mp4Muxer
+import org.mp4parser.muxer.Movie
+import org.mp4parser.muxer.builder.DefaultMp4Builder
+import org.mp4parser.muxer.container.mp4.MovieCreator
 import java.io.File
+import java.io.FileOutputStream
 import java.nio.ByteBuffer
 
 object Mp4Muxer {
@@ -12,11 +20,64 @@ object Mp4Muxer {
         videoFile: File,
         audioFile: File,
         outputFile: File,
+        isAv1: Boolean = false,
         onProgress: (percent: Float) -> Unit = {},
+    ) {
+        if (!isAv1) {
+            val mp4ParserOk = runCatching {
+                onProgress(15f)
+                muxWithMp4Parser(videoFile, audioFile, outputFile)
+                if (!outputFile.exists() || outputFile.length() <= 0L) {
+                    throw IllegalStateException("mp4parser produced empty output")
+                }
+                onProgress(100f)
+            }
+            if (mp4ParserOk.isSuccess) return
+            val err = mp4ParserOk.exceptionOrNull()
+            if (err is InterruptedException) throw err
+            runCatching { outputFile.delete() }
+        }
+
+        val media3Result = runCatching {
+            muxWithMedia3(videoFile, audioFile, outputFile, onProgress)
+            if (!outputFile.exists() || outputFile.length() <= 0L) {
+                throw IllegalStateException("Media3 Mp4Muxer produced empty output")
+            }
+        }
+        if (media3Result.isSuccess) return
+        val media3Err = media3Result.exceptionOrNull()
+        if (media3Err is InterruptedException) throw media3Err
+        runCatching { outputFile.delete() }
+
+        // Last-resort framework fallback for non-AV1 streams
+        muxWithFrameworkSequential(videoFile, audioFile, outputFile, onProgress)
+    }
+
+    private fun muxWithMp4Parser(videoFile: File, audioFile: File, outputFile: File) {
+        val videoMovie: Movie = MovieCreator.build(videoFile.absolutePath)
+        val audioMovie: Movie = MovieCreator.build(audioFile.absolutePath)
+        val combined = Movie()
+        videoMovie.tracks.forEach { combined.addTrack(it) }
+        audioMovie.tracks.forEach { combined.addTrack(it) }
+        val container = DefaultMp4Builder().build(combined)
+        FileOutputStream(outputFile).use { fos ->
+            fos.channel.use { fc ->
+                container.writeContainer(fc)
+            }
+        }
+    }
+
+    @OptIn(UnstableApi::class)
+    private fun muxWithMedia3(
+        videoFile: File,
+        audioFile: File,
+        outputFile: File,
+        onProgress: (percent: Float) -> Unit,
     ) {
         val videoExtractor = MediaExtractor()
         val audioExtractor = MediaExtractor()
-        var muxer: MediaMuxer? = null
+        var muxer: Media3Mp4Muxer? = null
+        var fos: FileOutputStream? = null
 
         try {
             videoExtractor.setDataSource(videoFile.absolutePath)
@@ -30,18 +91,21 @@ object Mp4Muxer {
             videoExtractor.selectTrack(videoTrackIndex)
             audioExtractor.selectTrack(audioTrackIndex)
 
-            val videoFormat = videoExtractor.getTrackFormat(videoTrackIndex)
-            val audioFormat = audioExtractor.getTrackFormat(audioTrackIndex)
+            val rawVideoFormat = videoExtractor.getTrackFormat(videoTrackIndex)
+            val rawAudioFormat = audioExtractor.getTrackFormat(audioTrackIndex)
 
             val totalDurationUs = maxOf(
-                runCatching { videoFormat.getLong(MediaFormat.KEY_DURATION) }.getOrDefault(0L),
-                runCatching { audioFormat.getLong(MediaFormat.KEY_DURATION) }.getOrDefault(0L),
+                runCatching { rawVideoFormat.getLong(MediaFormat.KEY_DURATION) }.getOrDefault(0L),
+                runCatching { rawAudioFormat.getLong(MediaFormat.KEY_DURATION) }.getOrDefault(0L),
             )
 
-            muxer = MediaMuxer(outputFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
-            val outVideoTrack = muxer.addTrack(videoFormat)
-            val outAudioTrack = muxer.addTrack(audioFormat)
-            muxer.start()
+            val vFmt = MediaFormatUtil.createFormatFromMediaFormat(rawVideoFormat)
+            val aFmt = MediaFormatUtil.createFormatFromMediaFormat(rawAudioFormat)
+
+            fos = FileOutputStream(outputFile)
+            muxer = Media3Mp4Muxer.Builder(fos).build()
+            val vToken = muxer.addTrack(vFmt)
+            val aToken = muxer.addTrack(aFmt)
 
             val buffer = ByteBuffer.allocateDirect(1024 * 1024)
             val bufferInfo = MediaCodec.BufferInfo()
@@ -66,7 +130,9 @@ object Mp4Muxer {
                     } else {
                         bufferInfo.presentationTimeUs = videoTime
                         bufferInfo.flags = videoExtractor.sampleFlags
-                        muxer.writeSampleData(outVideoTrack, buffer, bufferInfo)
+                        buffer.position(0)
+                        buffer.limit(bufferInfo.size)
+                        muxer.writeSampleData(vToken, buffer, bufferInfo)
                         hasVideo = videoExtractor.advance()
                     }
                 } else if (hasAudio) {
@@ -77,7 +143,9 @@ object Mp4Muxer {
                     } else {
                         bufferInfo.presentationTimeUs = audioTime
                         bufferInfo.flags = audioExtractor.sampleFlags
-                        muxer.writeSampleData(outAudioTrack, buffer, bufferInfo)
+                        buffer.position(0)
+                        buffer.limit(bufferInfo.size)
+                        muxer.writeSampleData(aToken, buffer, bufferInfo)
                         hasAudio = audioExtractor.advance()
                     }
                 }
@@ -96,10 +164,72 @@ object Mp4Muxer {
             }
             onProgress(100f)
         } finally {
+            runCatching { muxer?.close() }
+            runCatching { fos?.close() }
+            runCatching { videoExtractor.release() }
+            runCatching { audioExtractor.release() }
+        }
+    }
+
+    private fun muxWithFrameworkSequential(
+        videoFile: File,
+        audioFile: File,
+        outputFile: File,
+        onProgress: (percent: Float) -> Unit,
+    ) {
+        val videoExtractor = MediaExtractor()
+        val audioExtractor = MediaExtractor()
+        var muxer: MediaMuxer? = null
+
+        try {
+            videoExtractor.setDataSource(videoFile.absolutePath)
+            audioExtractor.setDataSource(audioFile.absolutePath)
+
+            val videoTrackIndex = findTrack(videoExtractor, "video/")
+                ?: throw IllegalStateException("No video track found")
+            val audioTrackIndex = findTrack(audioExtractor, "audio/")
+                ?: throw IllegalStateException("No audio track found")
+
+            videoExtractor.selectTrack(videoTrackIndex)
+            audioExtractor.selectTrack(audioTrackIndex)
+
+            muxer = MediaMuxer(outputFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+            val outVideoTrack = muxer.addTrack(videoExtractor.getTrackFormat(videoTrackIndex))
+            val outAudioTrack = muxer.addTrack(audioExtractor.getTrackFormat(audioTrackIndex))
+            muxer.start()
+
+            val buffer = ByteBuffer.allocateDirect(1024 * 1024)
+            val bufferInfo = MediaCodec.BufferInfo()
+            copyAllSamples(videoExtractor, muxer, outVideoTrack, buffer, bufferInfo)
+            onProgress(70f)
+            copyAllSamples(audioExtractor, muxer, outAudioTrack, buffer, bufferInfo)
+            onProgress(100f)
+        } finally {
             runCatching { muxer?.stop() }
             runCatching { muxer?.release() }
             runCatching { videoExtractor.release() }
             runCatching { audioExtractor.release() }
+        }
+    }
+
+    private fun copyAllSamples(
+        extractor: MediaExtractor,
+        muxer: MediaMuxer,
+        destTrack: Int,
+        buffer: ByteBuffer,
+        bufferInfo: MediaCodec.BufferInfo,
+    ) {
+        while (true) {
+            if (Thread.currentThread().isInterrupted) {
+                throw InterruptedException("Merge cancelled")
+            }
+            bufferInfo.offset = 0
+            bufferInfo.size = extractor.readSampleData(buffer, 0)
+            if (bufferInfo.size < 0) break
+            bufferInfo.presentationTimeUs = extractor.sampleTime
+            bufferInfo.flags = extractor.sampleFlags
+            muxer.writeSampleData(destTrack, buffer, bufferInfo)
+            if (!extractor.advance()) break
         }
     }
 
