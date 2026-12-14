@@ -33,3 +33,4 @@
 -dontwarn org.mp4parser.**
 -dontwarn org.aspectj.**
 -dontwarn androidx.media3.**
+-dontwarn org.slf4j.**
