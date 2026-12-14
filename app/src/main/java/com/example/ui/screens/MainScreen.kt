@@ -732,20 +732,6 @@ private fun DownloadProgressCard(
                         }
                     }
                 }
-                if (!state.benchmarkReport.isNullOrBlank()) {
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text(
-                            text = state.benchmarkReport,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.padding(10.dp),
-                        )
-                    }
-                }
             } else {
                 Row(
                     modifier = Modifier.fillMaxWidth(),

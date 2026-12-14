@@ -57,7 +57,6 @@ data class ActiveDownloadState(
     val errorMessage: String? = null,
     val savedFilePath: String? = null,
     val savedContentUri: String? = null,
-    val benchmarkReport: String? = null,
 )
 
 data class DownloaderUiState(
@@ -208,6 +207,7 @@ class MainViewModel(
             DownloadWorker.KEY_VIDEO_BYTES to option.videoBytes,
             DownloadWorker.KEY_AUDIO_BYTES to option.audioBytes,
             DownloadWorker.KEY_ESTIMATED_SIZE_BYTES to option.estimatedSizeBytes,
+            DownloadWorker.KEY_IS_AV1 to option.formatSelector.startsWith("av1_"),
             META_TITLE to metadata.title,
             META_QUALITY to option.label,
         )
@@ -347,7 +347,6 @@ class MainViewModel(
                     WorkInfo.State.SUCCEEDED -> {
                         val savedPath = info.outputData.getString(DownloadWorker.KEY_RESULT_FILE_PATH)
                         val savedUri = info.outputData.getString(DownloadWorker.KEY_RESULT_CONTENT_URI)
-                        val benchReport = info.outputData.getString(DownloadWorker.KEY_BENCHMARK_REPORT)
                         val finalSizeBytes = info.outputData.getLong(DownloadWorker.KEY_RESULT_FILE_SIZE, 0L)
                         val finalTotalMb = if (finalSizeBytes > 0L) bytesToMb(finalSizeBytes) else totalMb
                         _uiState.update {
@@ -365,7 +364,6 @@ class MainViewModel(
                                     isCompleted = true,
                                     savedFilePath = savedPath,
                                     savedContentUri = savedUri,
-                                    benchmarkReport = benchReport,
                                 ),
                             )
                         }
