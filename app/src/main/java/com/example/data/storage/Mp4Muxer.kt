@@ -17,6 +17,10 @@ import java.nio.ByteBuffer
 import java.nio.channels.WritableByteChannel
 
 object Mp4Muxer {
+    // mp4parser loads the full MP4 box/sample table into Java heap; keep it for <= 100 MB
+    // streams where it's fastest (~1.4s), and stream larger/long files via Media3 (O(1) RAM).
+    private const val MP4PARSER_MAX_BYTES = 100L * 1024L * 1024L
+
     fun mux(
         videoFile: File,
         audioFile: File,
@@ -24,7 +28,8 @@ object Mp4Muxer {
         isAv1: Boolean = false,
         onProgress: (percent: Float) -> Unit = {},
     ) {
-        if (!isAv1) {
+        val totalInputBytes = videoFile.length() + audioFile.length()
+        if (!isAv1 && totalInputBytes <= MP4PARSER_MAX_BYTES) {
             val mp4ParserOk = runCatching {
                 onProgress(5f)
                 muxWithMp4Parser(videoFile, audioFile, outputFile, onProgress)
@@ -135,6 +140,7 @@ object Mp4Muxer {
                 runCatching { rawVideoFormat.getLong(MediaFormat.KEY_DURATION) }.getOrDefault(0L),
                 runCatching { rawAudioFormat.getLong(MediaFormat.KEY_DURATION) }.getOrDefault(0L),
             )
+            val expectedTotalBytes = (videoFile.length() + audioFile.length()).coerceAtLeast(1L)
 
             val vFmt = MediaFormatUtil.createFormatFromMediaFormat(rawVideoFormat)
             val aFmt = MediaFormatUtil.createFormatFromMediaFormat(rawAudioFormat)
@@ -143,12 +149,14 @@ object Mp4Muxer {
             muxer = Media3Mp4Muxer.Builder(fos).build()
             val vToken = muxer.addTrack(vFmt)
             val aToken = muxer.addTrack(aFmt)
+            onProgress(1f)
 
             val buffer = ByteBuffer.allocateDirect(1024 * 1024)
             val bufferInfo = MediaCodec.BufferInfo()
 
             var hasVideo = videoExtractor.sampleTrackIndex >= 0
             var hasAudio = audioExtractor.sampleTrackIndex >= 0
+            var bytesWritten = 0L
             var lastProgressMs = 0L
 
             while (hasVideo || hasAudio) {
@@ -170,6 +178,7 @@ object Mp4Muxer {
                         buffer.position(0)
                         buffer.limit(bufferInfo.size)
                         muxer.writeSampleData(vToken, buffer, bufferInfo)
+                        bytesWritten += bufferInfo.size
                         hasVideo = videoExtractor.advance()
                     }
                 } else if (hasAudio) {
@@ -183,22 +192,32 @@ object Mp4Muxer {
                         buffer.position(0)
                         buffer.limit(bufferInfo.size)
                         muxer.writeSampleData(aToken, buffer, bufferInfo)
+                        bytesWritten += bufferInfo.size
                         hasAudio = audioExtractor.advance()
                     }
                 }
 
-                if (totalDurationUs > 0L) {
-                    val now = System.currentTimeMillis()
-                    if (now - lastProgressMs >= 250L) {
-                        lastProgressMs = now
+                val now = System.currentTimeMillis()
+                if (now - lastProgressMs >= 200L) {
+                    lastProgressMs = now
+                    val pct = if (totalDurationUs > 0L) {
                         val currentUs = minOf(videoTime, audioTime).coerceAtLeast(0L)
-                        val pct = ((currentUs.toDouble() / totalDurationUs.toDouble()) * 100.0)
+                        ((currentUs.toDouble() / totalDurationUs.toDouble()) * 98.0 + 1.0)
                             .toFloat()
-                            .coerceIn(0f, 99f)
-                        onProgress(pct)
+                            .coerceIn(1f, 99f)
+                    } else {
+                        ((bytesWritten.toDouble() / expectedTotalBytes.toDouble()) * 98.0 + 1.0)
+                            .toFloat()
+                            .coerceIn(1f, 99f)
                     }
+                    onProgress(pct)
                 }
             }
+
+            muxer.close()
+            muxer = null
+            fos.close()
+            fos = null
             onProgress(100f)
         } finally {
             runCatching { muxer?.close() }
