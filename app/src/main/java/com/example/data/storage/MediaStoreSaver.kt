@@ -140,7 +140,10 @@ object MediaStoreSaver {
             val publishValues = ContentValues().apply {
                 put(MediaStore.Downloads.IS_PENDING, 0)
             }
-            resolver.update(uri, publishValues, null, null)
+            val updated = resolver.update(uri, publishValues, null, null)
+            if (updated != 1) {
+                throw IOException("Failed to publish MediaStore entry")
+            }
 
             return SavedMediaResult(
                 displayPath = "${Environment.DIRECTORY_DOWNLOADS}/$fileName",
@@ -169,8 +172,13 @@ object MediaStoreSaver {
         }
 
         val destFile = resolveUniqueFile(downloadsDir, fileName)
-        destFile.outputStream().use { out ->
-            copyWithProgress(sourceFile, out, fileSize, onProgress)
+        try {
+            destFile.outputStream().use { out ->
+                copyWithProgress(sourceFile, out, fileSize, onProgress)
+            }
+        } catch (e: Exception) {
+            runCatching { destFile.delete() }
+            throw e
         }
 
         MediaScannerConnection.scanFile(

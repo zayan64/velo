@@ -157,6 +157,9 @@ class NewPipeDownloader private constructor() : Downloader() {
             for (future in futures) {
                 try {
                     future.get()
+                } catch (e: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    throw e
                 } catch (e: Exception) {
                     val cause = e.cause
                     if (cause is InterruptedException) throw cause
@@ -167,6 +170,11 @@ class NewPipeDownloader private constructor() : Downloader() {
             return totalDownloaded.get()
         } finally {
             pool.shutdownNow()
+            try {
+                pool.awaitTermination(5, TimeUnit.SECONDS)
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+            }
         }
     }
 
@@ -198,6 +206,10 @@ class NewPipeDownloader private constructor() : Downloader() {
                 downloadClient.newCall(req).execute().use { resp ->
                     if (resp.code != 206) {
                         throw IOException("Range unsupported (HTTP ${resp.code})")
+                    }
+                    val contentRange = resp.header("Content-Range")
+                    if (contentRange != null && !contentRange.startsWith("bytes $start-")) {
+                        throw IOException("Unexpected Content-Range: $contentRange")
                     }
                     val body = resp.body ?: throw IOException("Empty range body")
                     body.byteStream().use { input ->
