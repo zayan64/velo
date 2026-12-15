@@ -180,8 +180,12 @@ private fun VeloRoot(viewModel: MainViewModel) {
             return
         }
 
+        val isAudio = filePath?.endsWith(".m4a", ignoreCase = true) == true ||
+            context.contentResolver.getType(uri)?.startsWith("audio/") == true
+        val mimeType = if (isAudio) "audio/*" else "video/mp4"
+
         val viewIntent = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(uri, "video/mp4")
+            setDataAndType(uri, mimeType)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         try {

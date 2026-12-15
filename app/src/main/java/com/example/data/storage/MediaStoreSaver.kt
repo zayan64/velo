@@ -97,20 +97,23 @@ object MediaStoreSaver {
         sourceFile: File,
         desiredBaseName: String,
         qualityLabel: String,
+        isAudioOnly: Boolean = false,
         onProgress: (copiedBytes: Long, totalBytes: Long) -> Unit = { _, _ -> },
     ): SavedMediaResult {
         if (!sourceFile.exists() || sourceFile.length() <= 0L) {
-            throw IOException("Merged video file is missing or empty")
+            throw IOException("Output media file is missing or empty")
         }
 
         val sanitizedBase = sanitizeFilename(desiredBaseName)
-        val fileName = "${sanitizedBase}_${qualityLabel}.mp4"
+        val ext = if (isAudioOnly) "m4a" else "mp4"
+        val mimeType = if (isAudioOnly) "audio/mp4" else "video/mp4"
+        val fileName = "${sanitizedBase}_${qualityLabel}.$ext"
         val fileSize = sourceFile.length()
 
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            saveViaMediaStoreQPlus(context, sourceFile, fileName, fileSize, onProgress)
+            saveViaMediaStoreQPlus(context, sourceFile, fileName, mimeType, fileSize, onProgress)
         } else {
-            saveViaLegacyDownloads(context, sourceFile, fileName, fileSize, onProgress)
+            saveViaLegacyDownloads(context, sourceFile, fileName, mimeType, fileSize, onProgress)
         }
     }
 
@@ -118,13 +121,14 @@ object MediaStoreSaver {
         context: Context,
         sourceFile: File,
         fileName: String,
+        mimeType: String,
         fileSize: Long,
         onProgress: (copiedBytes: Long, totalBytes: Long) -> Unit,
     ): SavedMediaResult {
         val resolver = context.contentResolver
         val values = ContentValues().apply {
             put(MediaStore.Downloads.DISPLAY_NAME, fileName)
-            put(MediaStore.Downloads.MIME_TYPE, "video/mp4")
+            put(MediaStore.Downloads.MIME_TYPE, mimeType)
             put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
             put(MediaStore.Downloads.IS_PENDING, 1)
         }
@@ -161,6 +165,7 @@ object MediaStoreSaver {
         context: Context,
         sourceFile: File,
         fileName: String,
+        mimeType: String,
         fileSize: Long,
         onProgress: (copiedBytes: Long, totalBytes: Long) -> Unit,
     ): SavedMediaResult {
@@ -184,7 +189,7 @@ object MediaStoreSaver {
         MediaScannerConnection.scanFile(
             context.applicationContext,
             arrayOf(destFile.absolutePath),
-            arrayOf("video/mp4"),
+            arrayOf(mimeType),
             null,
         )
 

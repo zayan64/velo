@@ -16,8 +16,8 @@ android {
     applicationId = "com.aistudio.velodownloader.k9m4px"
     minSdk = 24
     targetSdk = 36
-    versionCode = 23
-    versionName = "2.6.2"
+    versionCode = 24
+    versionName = "2.6.3"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 

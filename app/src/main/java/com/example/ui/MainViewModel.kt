@@ -69,7 +69,7 @@ data class DownloaderUiState(
         get() {
             val metadata = (fetchState as? FetchState.Success)?.metadata ?: return null
             return metadata.options.firstOrNull { it.formatSelector == selectedFormatSelector }
-                ?: metadata.options.lastOrNull { !it.formatSelector.startsWith("av1_") }
+                ?: metadata.options.lastOrNull { it.formatSelector.startsWith("h264_") }
                 ?: metadata.options.lastOrNull()
         }
 }
@@ -168,7 +168,7 @@ class MainViewModel(
                         }
                     } else {
                         val defaultSelector = metadata.options
-                            .filter { !it.formatSelector.startsWith("av1_") }
+                            .filter { it.formatSelector.startsWith("h264_") }
                             .maxByOrNull { it.height }?.formatSelector
                             ?: metadata.options.maxByOrNull { it.height }?.formatSelector
                         _uiState.update {
@@ -208,6 +208,7 @@ class MainViewModel(
             DownloadWorker.KEY_AUDIO_BYTES to option.audioBytes,
             DownloadWorker.KEY_ESTIMATED_SIZE_BYTES to option.estimatedSizeBytes,
             DownloadWorker.KEY_IS_AV1 to option.formatSelector.startsWith("av1_"),
+            DownloadWorker.KEY_IS_AUDIO_ONLY to option.formatSelector.startsWith("audio_"),
             META_TITLE to metadata.title,
             META_QUALITY to option.label,
         )

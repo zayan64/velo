@@ -32,7 +32,7 @@ data class VideoMetadata(
 )
 
 object FormatParser {
-    private val TARGET_HEIGHTS = listOf(360, 480, 720)
+    private val TARGET_HEIGHTS = listOf(360, 480, 720, 1080)
     private val CLEN_REGEX = Regex("""[?&]clen=(\d+)""")
 
     fun fromStreamInfo(sourceUrl: String, info: StreamInfo): VideoMetadata {
@@ -109,6 +109,23 @@ object FormatParser {
                     )
                 }
             }
+        }
+
+        if (bestAudio != null && audioUrl != null) {
+            val kbps = if (bestAudio.averageBitrate > 0) " • ${bestAudio.averageBitrate} kbps" else ""
+            options.add(
+                VideoQualityOption(
+                    height = 0,
+                    label = "Audio",
+                    estimatedSizeBytes = audioBytes,
+                    formatSelector = "audio_m4a",
+                    codecSummary = "M4A$kbps",
+                    videoUrl = audioUrl,
+                    audioUrl = null,
+                    videoBytes = audioBytes,
+                    audioBytes = 0L,
+                ),
+            )
         }
 
         val bestThumb = info.thumbnails.orEmpty().maxByOrNull { it.width * it.height }?.url.orEmpty()

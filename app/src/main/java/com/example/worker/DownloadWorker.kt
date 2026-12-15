@@ -55,6 +55,7 @@ class DownloadWorker(
         val expectedAudioBytes = inputData.getLong(KEY_AUDIO_BYTES, 0L)
         val estimatedSizeBytes = inputData.getLong(KEY_ESTIMATED_SIZE_BYTES, 0L)
         val isAv1 = inputData.getBoolean(KEY_IS_AV1, false)
+        val isAudioOnly = inputData.getBoolean(KEY_IS_AUDIO_ONLY, false)
 
         if (videoUrl.isBlank() || streamVideoUrl.isBlank()) {
             return@withContext Result.failure(
@@ -216,7 +217,8 @@ class DownloadWorker(
 
             suspend fun downloadAndSave(): SavedMediaResult {
                 return if (activeAudioUrl == null) {
-                    val outFile = File(tempDir, "$safeBaseName.mp4")
+                    val ext = if (isAudioOnly) "m4a" else "mp4"
+                    val outFile = File(tempDir, "$safeBaseName.$ext")
                     downloader.downloadFile(activeVideoUrl, outFile, activeEstimatedBytes) { dl, total ->
                         emitProgress(dl, maxOf(total, activeEstimatedBytes), STAGE_DOWNLOADING)
                     }
@@ -226,6 +228,7 @@ class DownloadWorker(
                         sourceFile = outFile,
                         desiredBaseName = safeBaseName,
                         qualityLabel = qualityLabel,
+                        isAudioOnly = isAudioOnly,
                     ) { copied, total ->
                         emitProgress(copied, total, STAGE_SAVING)
                     }
@@ -294,7 +297,9 @@ class DownloadWorker(
                 val refreshed = YoutubeDlRepository().fetchVideoMetadata(videoUrl).getOrNull()
                     ?: throw e
                 val matched = refreshed.options.firstOrNull {
-                    it.label == qualityLabel && it.formatSelector.startsWith("av1_") == isAv1
+                    it.label == qualityLabel &&
+                        it.formatSelector.startsWith("av1_") == isAv1 &&
+                        it.formatSelector.startsWith("audio_") == isAudioOnly
                 } ?: refreshed.options.firstOrNull { it.label == qualityLabel }
                     ?: throw e
 
@@ -511,6 +516,7 @@ class DownloadWorker(
         const val KEY_RESULT_FILE_SIZE = "result_file_size"
         const val KEY_ERROR_MESSAGE = "error_message"
         const val KEY_IS_AV1 = "is_av1"
+        const val KEY_IS_AUDIO_ONLY = "is_audio_only"
 
         const val STAGE_PREPARING = "PREPARING"
         const val STAGE_DOWNLOADING = "DOWNLOADING"
