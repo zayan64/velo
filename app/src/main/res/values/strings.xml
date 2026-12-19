@@ -20,11 +20,11 @@
     <string name="status_failed">Download failed</string>
     <string name="status_cancelled">Download cancelled</string>
     <string name="empty_home_title">Ready to grab a video</string>
-    <string name="empty_home_subtitle">Paste any YouTube or Shorts link above to inspect 360p, 480p, and 720p MP4 options.</string>
+    <string name="empty_home_subtitle">Paste any YouTube or Shorts link above to inspect 360p–1080p MP4 and M4A options.</string>
     <string name="empty_history_title">No downloads yet</string>
     <string name="empty_history_subtitle">Completed and failed downloads will appear here. Tap any saved video to play it.</string>
     <string name="error_empty_url">Paste a valid video URL first.</string>
-    <string name="error_no_formats">No 360p, 480p, or 720p MP4 streams were found for this video.</string>
+    <string name="error_no_formats">No supported MP4 or M4A streams were found for this video.</string>
     <string name="error_no_player">No video player app found to open this file.</string>
     <string name="error_file_missing">File is no longer present in Downloads.</string>
     <string name="notification_channel_name">Video Downloads</string>

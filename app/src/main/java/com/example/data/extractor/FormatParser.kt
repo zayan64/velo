@@ -3,6 +3,7 @@ package com.example.data.extractor
 import android.os.Build
 import org.schabi.newpipe.extractor.MediaFormat
 import org.schabi.newpipe.extractor.stream.AudioStream
+import org.schabi.newpipe.extractor.stream.AudioTrackType
 import org.schabi.newpipe.extractor.stream.StreamInfo
 import org.schabi.newpipe.extractor.stream.VideoStream
 import java.util.Locale
@@ -146,9 +147,25 @@ object FormatParser {
     }
 
     private fun selectBestAudioStream(streams: List<AudioStream>): AudioStream? {
-        return streams
-            .filter { it.isUrl && it.content.isNotBlank() && it.format == MediaFormat.M4A }
+        val m4aStreams = streams.filter {
+            it.isUrl && it.content.isNotBlank() && it.format == MediaFormat.M4A
+        }
+        if (m4aStreams.isEmpty()) return null
+
+        val originalStreams = m4aStreams.filter { it.audioTrackType == AudioTrackType.ORIGINAL }
+        if (originalStreams.isNotEmpty()) {
+            return originalStreams.maxByOrNull { it.averageBitrate }
+        }
+
+        val untaggedStreams = m4aStreams.filter { it.audioTrackType == null }
+        if (untaggedStreams.isNotEmpty()) {
+            return untaggedStreams.maxByOrNull { it.averageBitrate }
+        }
+
+        return m4aStreams
+            .filter { it.audioTrackType != AudioTrackType.DESCRIPTIVE }
             .maxByOrNull { it.averageBitrate }
+            ?: m4aStreams.maxByOrNull { it.averageBitrate }
     }
 
     private fun selectVideoStream(
