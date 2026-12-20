@@ -363,8 +363,9 @@ private fun VeloRoot(viewModel: MainViewModel, watchViewModel: WatchViewModel) {
                     onTogglePlayPause = watchViewModel::togglePlayPause,
                     onToggleMute = watchViewModel::toggleMute,
                     onToggleHud = watchViewModel::toggleHud,
-                    onAttachSurface = watchViewModel::attachSurfaceView,
-                    onDetachSurface = watchViewModel::detachSurfaceView,
+                    onSurfaceCreated = watchViewModel::onSurfaceCreated,
+                    onSurfaceChanged = watchViewModel::onSurfaceChanged,
+                    onSurfaceDestroyed = watchViewModel::onSurfaceDestroyed,
                 )
             }
 

@@ -1,8 +1,9 @@
 package com.example.ui.screens
 
+import android.view.Surface
+import android.view.SurfaceHolder
 import android.view.SurfaceView
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -40,9 +41,9 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
@@ -76,8 +77,9 @@ fun WatchScreen(
     onTogglePlayPause: () -> Unit,
     onToggleMute: () -> Unit,
     onToggleHud: () -> Unit,
-    onAttachSurface: (SurfaceView) -> Unit,
-    onDetachSurface: (SurfaceView) -> Unit,
+    onSurfaceCreated: (Surface) -> Unit,
+    onSurfaceChanged: (Int, Int) -> Unit,
+    onSurfaceDestroyed: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val clipboard = LocalClipboardManager.current
@@ -96,7 +98,6 @@ fun WatchScreen(
                 .padding(horizontal = 20.dp, vertical = 16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            // Video SurfaceView container + live telemetry HUD
             Surface(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -108,15 +109,28 @@ fun WatchScreen(
                 Box(modifier = Modifier.fillMaxSize()) {
                     AndroidView(
                         factory = { ctx ->
-                            SurfaceView(ctx).also { sv ->
-                                onAttachSurface(sv)
+                            SurfaceView(ctx).apply {
+                                holder.addCallback(
+                                    object : SurfaceHolder.Callback {
+                                        override fun surfaceCreated(holder: SurfaceHolder) {
+                                            onSurfaceCreated(holder.surface)
+                                        }
+
+                                        override fun surfaceChanged(
+                                            holder: SurfaceHolder,
+                                            format: Int,
+                                            width: Int,
+                                            height: Int,
+                                        ) {
+                                            onSurfaceChanged(width, height)
+                                        }
+
+                                        override fun surfaceDestroyed(holder: SurfaceHolder) {
+                                            onSurfaceDestroyed()
+                                        }
+                                    },
+                                )
                             }
-                        },
-                        update = { sv ->
-                            onAttachSurface(sv)
-                        },
-                        onRelease = { sv ->
-                            onDetachSurface(sv)
                         },
                         modifier = Modifier.fillMaxSize(),
                     )
@@ -142,9 +156,9 @@ fun WatchScreen(
 
                     if (uiState.activeChannelIndex < 0) {
                         Text(
-                            text = "Paste a YouTube or .m3u8 link to stream",
+                            text = "mpv ready • paste any YouTube, .m3u8, .mpd, or .ts link",
                             style = MaterialTheme.typography.bodyMedium,
-                            color = Color.White.copy(alpha = 0.75f),
+                            color = Color.White.copy(alpha = 0.78f),
                             modifier = Modifier
                                 .align(Alignment.Center)
                                 .padding(16.dp),
@@ -153,7 +167,6 @@ fun WatchScreen(
                 }
             }
 
-            // Playback & zap controls
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -215,7 +228,6 @@ fun WatchScreen(
                 }
             }
 
-            // URL Input card
             Card(
                 shape = MaterialTheme.shapes.large,
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -229,7 +241,7 @@ fun WatchScreen(
                         value = uiState.urlInput,
                         onValueChange = onUrlChanged,
                         modifier = Modifier.fillMaxWidth(),
-                        placeholder = { Text("YouTube, .m3u8, .mpd, or MP4 URL…") },
+                        placeholder = { Text("YouTube, .m3u8, .mpd, .ts, or MKV URL…") },
                         singleLine = true,
                         shape = MaterialTheme.shapes.medium,
                         colors = OutlinedTextFieldDefaults.colors(
@@ -302,7 +314,6 @@ fun WatchScreen(
                 }
             }
 
-            // Quick-zap channel list
             if (uiState.channels.isNotEmpty()) {
                 Text(
                     text = "Quick-Zap Queue (${uiState.channels.size})",
@@ -331,7 +342,6 @@ private fun TelemetryHud(
 ) {
     val resText = if (telemetry.videoHeight > 0) "${telemetry.videoHeight}p" else "—"
     val fpsText = if (telemetry.frameRate > 0f) String.format(Locale.US, "%.0ffps", telemetry.frameRate) else ""
-    val rateText = if (telemetry.bitrateKbps > 0L) String.format(Locale.US, "%.1f Mbps", telemetry.bitrateKbps / 1000.0) else "—"
     val bufText = String.format(Locale.US, "%.1fs", telemetry.bufferedSeconds)
     val zapText = if (telemetry.zapMs > 0L) "${telemetry.zapMs} ms" else "…"
 
@@ -342,11 +352,11 @@ private fun TelemetryHud(
     ) {
         Text(
             text = buildString {
-                append("ZAP ").append(zapText)
+                append("MPV • ZAP ").append(zapText)
                 append(" • BUF ").append(bufText)
                 append(" • ").append(resText)
                 if (fpsText.isNotEmpty()) append(" ").append(fpsText)
-                append(" • ").append(rateText)
+                append(" • ").append(telemetry.hwdec)
                 append(" • DROP ").append(telemetry.droppedFrames)
             },
             style = MaterialTheme.typography.labelSmall,

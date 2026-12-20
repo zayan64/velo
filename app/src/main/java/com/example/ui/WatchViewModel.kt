@@ -2,7 +2,7 @@ package com.example.ui
 
 import android.app.Application
 import android.os.SystemClock
-import android.view.SurfaceView
+import android.view.Surface
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
@@ -11,7 +11,8 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.player.PlayerTelemetry
 import com.example.player.StreamResolver
 import com.example.player.StreamSource
-import com.example.player.VeloPlayerEngine
+import com.example.player.StreamType
+import com.example.player.VeloMpvEngine
 import com.example.player.deriveStreamLabel
 import com.example.player.detectStreamType
 import kotlinx.coroutines.Job
@@ -36,7 +37,7 @@ data class WatchUiState(
 
 class WatchViewModel(application: Application) : AndroidViewModel(application) {
     private val resolver = StreamResolver()
-    private val engine = VeloPlayerEngine(application)
+    private val engine = VeloMpvEngine(application)
 
     private val _uiState = MutableStateFlow(WatchUiState())
     val uiState: StateFlow<WatchUiState> = _uiState.asStateFlow()
@@ -70,7 +71,7 @@ class WatchViewModel(application: Application) : AndroidViewModel(application) {
     fun addAndPlayUrl() {
         val raw = _uiState.value.urlInput.trim()
         if (raw.isBlank()) {
-            _uiState.update { it.copy(resolveError = "Paste a YouTube, .m3u8, .mpd, or direct video URL.") }
+            _uiState.update { it.copy(resolveError = "Paste a YouTube, .m3u8, .mpd, .ts, or video URL.") }
             return
         }
 
@@ -146,15 +147,13 @@ class WatchViewModel(application: Application) : AndroidViewModel(application) {
     fun nextChannel() {
         val size = _uiState.value.channels.size
         if (size <= 1) return
-        val next = (_uiState.value.activeChannelIndex + 1).mod(size)
-        playChannel(next)
+        playChannel((_uiState.value.activeChannelIndex + 1).mod(size))
     }
 
     fun prevChannel() {
         val size = _uiState.value.channels.size
         if (size <= 1) return
-        val prev = (_uiState.value.activeChannelIndex - 1).mod(size)
-        playChannel(prev)
+        playChannel((_uiState.value.activeChannelIndex - 1).mod(size))
     }
 
     fun removeChannel(id: String) {
@@ -179,16 +178,18 @@ class WatchViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(showHud = !it.showHud) }
     }
 
-    fun attachSurfaceView(surfaceView: SurfaceView) = engine.attachSurfaceView(surfaceView)
+    fun onSurfaceCreated(surface: Surface) = engine.onSurfaceCreated(surface)
 
-    fun detachSurfaceView(surfaceView: SurfaceView) = engine.detachSurfaceView(surfaceView)
+    fun onSurfaceChanged(width: Int, height: Int) = engine.onSurfaceChanged(width, height)
+
+    fun onSurfaceDestroyed() = engine.onSurfaceDestroyed()
 
     private fun prewarmAdjacent(currentIndex: Int) {
         val channels = _uiState.value.channels
         if (channels.size <= 1) return
         val nextIndex = (currentIndex + 1).mod(channels.size)
         val candidate = channels[nextIndex]
-        if (candidate.type == com.example.player.StreamType.YOUTUBE && resolver.getCached(candidate.url) == null) {
+        if (candidate.type == StreamType.YOUTUBE && resolver.getCached(candidate.url) == null) {
             viewModelScope.launch {
                 runCatching { resolver.resolve(candidate) }
             }

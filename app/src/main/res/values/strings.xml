@@ -38,7 +38,7 @@
     <string name="cd_paste_url">Paste from clipboard</string>
     <string name="cd_history_tab">Open download history</string>
     <string name="cd_downloader_tab">Open downloader</string>
-    <string name="cd_watch_tab">Open stream player</string>
+    <string name="cd_watch_tab">Open mpv stream player</string>
     <string name="cd_play_video">Play downloaded video</string>
     <string name="cd_delete_history">Delete history record</string>
 </resources>
