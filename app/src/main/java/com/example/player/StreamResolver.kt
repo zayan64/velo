@@ -134,8 +134,9 @@ class StreamResolver {
                 val info = StreamInfo.getInfo(ServiceList.YouTube, url)
                 val title = info.name.orEmpty().ifBlank { source.title }
                 val hlsUrl = info.hlsUrl?.takeIf { it.isNotBlank() }
+                val isActuallyLive = info.duration <= 0L
 
-                val resolved = if (hlsUrl != null) {
+                val resolved = if (isActuallyLive && hlsUrl != null) {
                     ResolvedStream(
                         source = source.copy(title = title, isLive = true),
                         videoUrl = hlsUrl,

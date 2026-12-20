@@ -261,10 +261,13 @@ class VeloPlayerEngine(context: Context) {
 
     fun refreshLiveTelemetry() {
         val fps = player.videoFormat?.frameRate?.takeIf { it > 0f } ?: _telemetry.value.frameRate
+        val dur = computeDurationSeconds()
+        val liveNow = if (dur > 0.0 && !player.isCurrentMediaItemLive) false else _telemetry.value.isLive
         _telemetry.update {
             it.copy(
+                isLive = liveNow,
                 positionSec = computePositionSeconds(),
-                durationSec = computeDurationSeconds(),
+                durationSec = dur,
                 bufferedSeconds = computeBufferedSeconds(),
                 bitrateKbps = bandwidthMeter.bitrateEstimate / 1000L,
                 frameRate = fps,

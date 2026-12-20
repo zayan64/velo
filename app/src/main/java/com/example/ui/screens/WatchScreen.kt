@@ -36,6 +36,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AddLink
 import androidx.compose.material.icons.rounded.AspectRatio
 import androidx.compose.material.icons.rounded.Brightness6
 import androidx.compose.material.icons.rounded.Close
@@ -144,9 +145,19 @@ fun WatchScreen(
     var isDraggingBrightness by remember { mutableStateOf(false) }
     var isScrubbing by remember { mutableStateOf(false) }
     var scrubPositionSec by remember { mutableFloatStateOf(0f) }
+    var showUrlInput by remember { mutableStateOf(uiState.channels.isEmpty()) }
 
     val t = uiState.telemetry
     val hasActiveChannel = uiState.activeChannelIndex >= 0
+
+    // Collapse URL box automatically once channels are loaded (can re-open anytime via link button)
+    LaunchedEffect(uiState.channels.size) {
+        if (uiState.channels.isNotEmpty() && uiState.urlInput.isBlank()) {
+            showUrlInput = false
+        } else if (uiState.channels.isEmpty()) {
+            showUrlInput = true
+        }
+    }
 
     BackHandler(enabled = uiState.isFullscreen) {
         onSetFullscreen(false)
@@ -195,7 +206,6 @@ fun WatchScreen(
         Box(
             modifier = boxMod
                 .background(Color.Black)
-                .clip(RoundedCornerShape(0.dp))
                 .pointerInput(Unit) {
                     detectTapGestures(
                         onTap = {
@@ -328,7 +338,7 @@ fun WatchScreen(
                     telemetry = t,
                     modifier = Modifier
                         .align(Alignment.TopStart)
-                        .padding(start = 10.dp, top = if (controlsVisible) 48.dp else 10.dp),
+                        .padding(start = 10.dp, top = if (controlsVisible) 44.dp else 10.dp),
                 )
             }
 
@@ -351,7 +361,6 @@ fun WatchScreen(
                             ),
                         ),
                 ) {
-                    // Top bar inside player
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -377,7 +386,6 @@ fun WatchScreen(
                         )
                     }
 
-                    // Center transport controls
                     if (hasActiveChannel) {
                         Row(
                             modifier = Modifier.align(Alignment.Center),
@@ -433,7 +441,6 @@ fun WatchScreen(
                         }
                     }
 
-                    // Bottom bar: scrubber + time + speed + mute + fullscreen
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -569,73 +576,80 @@ fun WatchScreen(
         return
     }
 
+    // Pinned top player + pinned search bar + independently scrolling channel list!
     Box(
         modifier = modifier.fillMaxSize(),
         contentAlignment = Alignment.TopCenter,
     ) {
-        LazyColumn(
+        Column(
             modifier = Modifier
-                .fillMaxWidth()
-                .widthIn(max = 640.dp),
-            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+                .fillMaxSize()
+                .widthIn(max = 640.dp)
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            item(key = "player") {
-                Surface(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .aspectRatio(16f / 9f)
-                        .clip(MaterialTheme.shapes.large),
-                    color = Color.Black,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                ) {
-                    playerViewport(Modifier.fillMaxSize())
+            // 1. Pinned video player — NEVER scrolls off-screen
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .aspectRatio(16f / 9f)
+                    .clip(MaterialTheme.shapes.large),
+                color = Color.Black,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+            ) {
+                playerViewport(Modifier.fillMaxSize())
+            }
+
+            // 2. Pinned compact controls row
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                IconButton(onClick = onPrevChannel, enabled = uiState.channels.size > 1) {
+                    Icon(Icons.Rounded.SkipPrevious, contentDescription = "Previous")
+                }
+                FilledTonalButton(onClick = onTogglePlayPause, enabled = hasActiveChannel) {
+                    Icon(
+                        imageVector = if (t.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(if (t.isPlaying) "Pause" else "Play")
+                }
+                IconButton(onClick = onNextChannel, enabled = uiState.channels.size > 1) {
+                    Icon(Icons.Rounded.SkipNext, contentDescription = "Next")
+                }
+                IconButton(onClick = { controlsVisible = true; interactionTick++; speedMenuOpen = true }) {
+                    Icon(Icons.Rounded.Speed, contentDescription = "Speed")
+                }
+                IconButton(onClick = onCycleAspectMode) {
+                    Icon(Icons.Rounded.AspectRatio, contentDescription = "Aspect Ratio")
+                }
+                IconButton(onClick = { showUrlInput = !showUrlInput }) {
+                    Icon(
+                        Icons.Rounded.AddLink,
+                        contentDescription = "Add URL",
+                        tint = if (showUrlInput) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                IconButton(onClick = onToggleHud) {
+                    Text(
+                        text = "HUD",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                        color = if (uiState.showHud) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                IconButton(onClick = onToggleFullscreen) {
+                    Icon(Icons.Rounded.Fullscreen, contentDescription = "Fullscreen")
                 }
             }
 
-            item(key = "quick_controls") {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    IconButton(onClick = onPrevChannel, enabled = uiState.channels.size > 1) {
-                        Icon(Icons.Rounded.SkipPrevious, contentDescription = "Previous")
-                    }
-                    FilledTonalButton(onClick = onTogglePlayPause, enabled = hasActiveChannel) {
-                        Icon(
-                            imageVector = if (t.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(if (t.isPlaying) "Pause" else "Play")
-                    }
-                    IconButton(onClick = onNextChannel, enabled = uiState.channels.size > 1) {
-                        Icon(Icons.Rounded.SkipNext, contentDescription = "Next")
-                    }
-                    IconButton(onClick = { controlsVisible = true; interactionTick++; speedMenuOpen = true }) {
-                        Icon(Icons.Rounded.Speed, contentDescription = "Speed")
-                    }
-                    IconButton(onClick = onCycleAspectMode) {
-                        Icon(Icons.Rounded.AspectRatio, contentDescription = "Aspect Ratio")
-                    }
-                    IconButton(onClick = onToggleHud) {
-                        Text(
-                            text = "HUD",
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                            color = if (uiState.showHud) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    IconButton(onClick = onToggleFullscreen) {
-                        Icon(Icons.Rounded.Fullscreen, contentDescription = "Fullscreen")
-                    }
-                }
-            }
-
-            item(key = "url_input") {
+            // 3. Collapsible URL input bar (saves huge space when browsing IPTV!)
+            AnimatedVisibility(visible = showUrlInput) {
                 Card(
                     modifier = Modifier.fillMaxWidth(),
                     shape = MaterialTheme.shapes.large,
@@ -643,8 +657,8 @@ fun WatchScreen(
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)),
                 ) {
                     Column(
-                        modifier = Modifier.padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         OutlinedTextField(
                             value = uiState.urlInput,
@@ -703,69 +717,102 @@ fun WatchScreen(
                                 Text("Stream")
                             }
                         }
-
-                        val err = uiState.resolveError ?: t.errorMessage
-                        if (!err.isNullOrBlank()) {
-                            Text(
-                                text = err,
-                                color = MaterialTheme.colorScheme.error,
-                                style = MaterialTheme.typography.bodySmall,
-                            )
-                        }
                     }
                 }
             }
 
+            // Error banner (always visible if error occurs)
+            val err = uiState.resolveError ?: t.errorMessage
+            if (!err.isNullOrBlank()) {
+                Text(
+                    text = err,
+                    color = MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.bodySmall,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+
+            // 4. Pinned Queue header + pinned Search bar
             if (uiState.channels.isNotEmpty()) {
-                item(key = "queue_header") {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Text(
-                            text = "Quick-Zap Queue (${uiState.channels.size})",
-                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                        )
-                        if (uiState.channels.size > 1) {
-                            TextButton(onClick = onClearQueue) {
-                                Text("Clear")
-                            }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    val countText = if (uiState.channelFilter.isBlank()) {
+                        "Queue (${uiState.channels.size})"
+                    } else {
+                        "Showing ${filteredChannels.size} of ${uiState.channels.size}"
+                    }
+                    Text(
+                        text = countText,
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                    )
+                    if (uiState.channels.size > 1) {
+                        TextButton(
+                            onClick = onClearQueue,
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                        ) {
+                            Text("Clear")
                         }
                     }
                 }
 
-                if (uiState.channels.size > 5) {
-                    item(key = "queue_search") {
-                        OutlinedTextField(
-                            value = uiState.channelFilter,
-                            onValueChange = onChannelFilterChanged,
-                            modifier = Modifier.fillMaxWidth(),
-                            placeholder = { Text("Search ${uiState.channels.size} channels...") },
-                            singleLine = true,
-                            leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
-                            trailingIcon = {
-                                if (uiState.channelFilter.isNotEmpty()) {
-                                    IconButton(onClick = { onChannelFilterChanged("") }) {
-                                        Icon(Icons.Rounded.Close, contentDescription = "Clear search")
-                                    }
+                if (uiState.channels.size > 3) {
+                    OutlinedTextField(
+                        value = uiState.channelFilter,
+                        onValueChange = onChannelFilterChanged,
+                        modifier = Modifier.fillMaxWidth(),
+                        placeholder = { Text("Search channels or category...") },
+                        singleLine = true,
+                        leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
+                        trailingIcon = {
+                            if (uiState.channelFilter.isNotEmpty()) {
+                                IconButton(onClick = { onChannelFilterChanged("") }) {
+                                    Icon(Icons.Rounded.Close, contentDescription = "Clear search")
                                 }
-                            },
-                            shape = RoundedCornerShape(12.dp),
-                        )
-                    }
+                            }
+                        },
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                        keyboardActions = KeyboardActions(onSearch = { keyboard?.hide() }),
+                        shape = RoundedCornerShape(12.dp),
+                    )
                 }
 
-                itemsIndexed(
-                    items = filteredChannels,
-                    key = { _, pair -> pair.second.id },
-                ) { _, (originalIndex, channel) ->
-                    ChannelRowCard(
-                        channel = channel,
-                        isActive = originalIndex == uiState.activeChannelIndex,
-                        onSelect = { onSelectChannel(originalIndex) },
-                        onRemove = { onRemoveChannel(channel.id) },
-                    )
+                // 5. Independently scrolling channel list — video stays pinned above!
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    contentPadding = PaddingValues(bottom = 12.dp),
+                ) {
+                    if (filteredChannels.isEmpty()) {
+                        item(key = "empty_search") {
+                            Text(
+                                text = "No channels match \"${uiState.channelFilter}\"",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(vertical = 20.dp),
+                            )
+                        }
+                    } else {
+                        itemsIndexed(
+                            items = filteredChannels,
+                            key = { _, pair -> pair.second.id },
+                        ) { _, (originalIndex, channel) ->
+                            ChannelRowCard(
+                                channel = channel,
+                                isActive = originalIndex == uiState.activeChannelIndex,
+                                onSelect = {
+                                    keyboard?.hide()
+                                    onSelectChannel(originalIndex)
+                                },
+                                onRemove = { onRemoveChannel(channel.id) },
+                            )
+                        }
+                    }
                 }
             }
         }
