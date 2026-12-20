@@ -19,6 +19,12 @@ data class PlayerTelemetry(
     val isPlaying: Boolean = false,
     val isBuffering: Boolean = false,
     val isMuted: Boolean = false,
+    val positionSec: Double = 0.0,
+    val durationSec: Double = 0.0,
+    val speed: Double = 1.0,
+    val volume: Int = 100,
+    val aspectMode: AspectMode = AspectMode.FIT,
+    val hwDecodeEnabled: Boolean = true,
     val zapMs: Long = 0L,
     val bufferedSeconds: Float = 0f,
     val droppedFrames: Long = 0L,
@@ -93,6 +99,8 @@ class VeloMpvEngine(context: Context) : MPV.EventObserver {
                 sourceType = resolved.mediaType.name,
                 isLive = resolved.isLive,
                 isBuffering = true,
+                positionSec = 0.0,
+                durationSec = 0.0,
                 droppedFrames = 0L,
                 errorMessage = null,
             )
@@ -110,10 +118,8 @@ class VeloMpvEngine(context: Context) : MPV.EventObserver {
         awaitingFirstFrame = true
 
         runCatching {
-            // Reset any previous external audio track
             mpv.setPropertyString("audio-files", "")
 
-            // Apply custom HTTP headers if provided by IPTV source
             if (resolved.source.headers.isNotEmpty()) {
                 val headerFields = resolved.source.headers.entries.joinToString(",") { "${it.key}: ${it.value}" }
                 mpv.setPropertyString("http-header-fields", headerFields)
@@ -121,15 +127,15 @@ class VeloMpvEngine(context: Context) : MPV.EventObserver {
                 mpv.setPropertyString("http-header-fields", "")
             }
 
-            // Load main video/stream URL immediately (replaces current stream on hot decoder)
             mpv.command("loadfile", resolved.videoUrl, "replace")
 
-            // Attach separate YouTube original M4A audio track if present
             val audioUrl = resolved.audioUrl
             if (!audioUrl.isNullOrBlank()) {
                 mpv.command("audio-add", audioUrl, "select")
             }
 
+            mpv.setPropertyDouble("speed", _telemetry.value.speed)
+            mpv.setPropertyInt("volume", _telemetry.value.volume)
             mpv.setPropertyBoolean("pause", false)
         }.onFailure { err ->
             awaitingFirstFrame = false
@@ -152,6 +158,53 @@ class VeloMpvEngine(context: Context) : MPV.EventObserver {
         }
     }
 
+    fun seekTo(seconds: Double) {
+        if (released) return
+        val clamped = seconds.coerceAtLeast(0.0)
+        runCatching {
+            mpv.command("seek", clamped.toString(), "absolute")
+            _telemetry.update { it.copy(positionSec = clamped) }
+        }
+    }
+
+    fun seekRelative(deltaSeconds: Double) {
+        if (released) return
+        val duration = _telemetry.value.durationSec
+        val target = (_telemetry.value.positionSec + deltaSeconds).let { pos ->
+            if (duration > 0.0) pos.coerceIn(0.0, duration) else pos.coerceAtLeast(0.0)
+        }
+        runCatching {
+            mpv.command("seek", deltaSeconds.toString(), "relative")
+            _telemetry.update { it.copy(positionSec = target) }
+        }
+    }
+
+    fun setSpeed(rate: Double) {
+        if (released) return
+        val clamped = rate.coerceIn(0.25, 4.0)
+        runCatching {
+            mpv.setPropertyDouble("speed", clamped)
+            _telemetry.update { it.copy(speed = clamped) }
+        }
+    }
+
+    fun setVolume(percent: Int) {
+        if (released) return
+        val clamped = percent.coerceIn(0, 200)
+        runCatching {
+            mpv.setPropertyInt("volume", clamped)
+            if (clamped > 0 && _telemetry.value.isMuted) {
+                mpv.setPropertyBoolean("mute", false)
+            }
+            _telemetry.update {
+                it.copy(
+                    volume = clamped,
+                    isMuted = if (clamped == 0) true else if (it.isMuted) false else it.isMuted,
+                )
+            }
+        }
+    }
+
     fun toggleMute() {
         if (released) return
         runCatching {
@@ -161,12 +214,64 @@ class VeloMpvEngine(context: Context) : MPV.EventObserver {
         }
     }
 
+    fun cycleAspectMode(): AspectMode {
+        val modes = AspectMode.entries
+        val next = modes[(_telemetry.value.aspectMode.ordinal + 1).mod(modes.size)]
+        setAspectMode(next)
+        return next
+    }
+
+    fun setAspectMode(mode: AspectMode) {
+        if (released) return
+        runCatching {
+            when (mode) {
+                AspectMode.FIT -> {
+                    mpv.setPropertyString("video-aspect-override", "-1")
+                    mpv.setPropertyString("keepaspect", "yes")
+                    mpv.setPropertyDouble("panscan", 0.0)
+                }
+                AspectMode.FILL -> {
+                    mpv.setPropertyString("video-aspect-override", "-1")
+                    mpv.setPropertyString("keepaspect", "yes")
+                    mpv.setPropertyDouble("panscan", 1.0)
+                }
+                AspectMode.RATIO_16_9 -> {
+                    mpv.setPropertyString("video-aspect-override", "16:9")
+                    mpv.setPropertyString("keepaspect", "yes")
+                    mpv.setPropertyDouble("panscan", 0.0)
+                }
+                AspectMode.RATIO_4_3 -> {
+                    mpv.setPropertyString("video-aspect-override", "4:3")
+                    mpv.setPropertyString("keepaspect", "yes")
+                    mpv.setPropertyDouble("panscan", 0.0)
+                }
+                AspectMode.STRETCH -> {
+                    mpv.setPropertyString("video-aspect-override", "-1")
+                    mpv.setPropertyString("keepaspect", "no")
+                    mpv.setPropertyDouble("panscan", 0.0)
+                }
+            }
+            _telemetry.update { it.copy(aspectMode = mode) }
+        }
+    }
+
+    fun toggleHwDecode() {
+        if (released) return
+        val nextEnabled = !_telemetry.value.hwDecodeEnabled
+        runCatching {
+            mpv.setPropertyString("hwdec", if (nextEnabled) "auto-safe" else "no")
+            _telemetry.update { it.copy(hwDecodeEnabled = nextEnabled) }
+        }
+    }
+
     fun refreshLiveTelemetry() {
         if (released) return
         runCatching {
             val paused = mpv.getPropertyBoolean("pause") ?: true
             val coreIdle = mpv.getPropertyBoolean("core-idle") ?: false
             val cachePaused = mpv.getPropertyBoolean("paused-for-cache") ?: false
+            val pos = mpv.getPropertyDouble("time-pos") ?: _telemetry.value.positionSec
+            val dur = mpv.getPropertyDouble("duration") ?: _telemetry.value.durationSec
             val cacheSec = (mpv.getPropertyDouble("demuxer-cache-duration") ?: 0.0).toFloat()
             val drops = (mpv.getPropertyInt("frame-drop-count") ?: 0).toLong()
             val w = mpv.getPropertyInt("video-params/w") ?: 0
@@ -180,6 +285,8 @@ class VeloMpvEngine(context: Context) : MPV.EventObserver {
                 it.copy(
                     isPlaying = !paused && !coreIdle,
                     isBuffering = cachePaused,
+                    positionSec = pos.coerceAtLeast(0.0),
+                    durationSec = dur.coerceAtLeast(0.0),
                     bufferedSeconds = cacheSec.coerceAtLeast(0f),
                     droppedFrames = drops.coerceAtLeast(0L),
                     videoWidth = w,
@@ -223,8 +330,10 @@ class VeloMpvEngine(context: Context) : MPV.EventObserver {
     }
 
     override fun eventProperty(property: String, value: Double) {
-        if (property == "demuxer-cache-duration") {
-            _telemetry.update { it.copy(bufferedSeconds = value.toFloat().coerceAtLeast(0f)) }
+        when (property) {
+            "demuxer-cache-duration" -> _telemetry.update { it.copy(bufferedSeconds = value.toFloat().coerceAtLeast(0f)) }
+            "time-pos" -> _telemetry.update { it.copy(positionSec = value.coerceAtLeast(0.0)) }
+            "duration" -> _telemetry.update { it.copy(durationSec = value.coerceAtLeast(0.0)) }
         }
     }
 
@@ -294,6 +403,7 @@ class VeloMpvEngine(context: Context) : MPV.EventObserver {
             mpvInstance.setOptionString("profile", "fast")
             mpvInstance.setOptionString("keep-open", "yes")
             mpvInstance.setOptionString("idle", "yes")
+            mpvInstance.setOptionString("volume-max", "200")
 
             // Network resilience & aggressive cache for smooth IPTV/YouTube streaming
             mpvInstance.setOptionString("cache", "yes")
@@ -310,12 +420,14 @@ class VeloMpvEngine(context: Context) : MPV.EventObserver {
 
             mpvInstance.init()
 
-            // Observe key properties for real-time HUD telemetry
+            // Observe key properties for real-time HUD telemetry & scrubber
             mpvInstance.observeProperty("pause", MPV.mpvFormat.MPV_FORMAT_FLAG)
             mpvInstance.observeProperty("mute", MPV.mpvFormat.MPV_FORMAT_FLAG)
             mpvInstance.observeProperty("paused-for-cache", MPV.mpvFormat.MPV_FORMAT_FLAG)
             mpvInstance.observeProperty("frame-drop-count", MPV.mpvFormat.MPV_FORMAT_INT64)
             mpvInstance.observeProperty("demuxer-cache-duration", MPV.mpvFormat.MPV_FORMAT_DOUBLE)
+            mpvInstance.observeProperty("time-pos", MPV.mpvFormat.MPV_FORMAT_DOUBLE)
+            mpvInstance.observeProperty("duration", MPV.mpvFormat.MPV_FORMAT_DOUBLE)
             mpvInstance.observeProperty("hwdec-current", MPV.mpvFormat.MPV_FORMAT_STRING)
 
             initialized = true

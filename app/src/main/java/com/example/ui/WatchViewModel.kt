@@ -27,11 +27,13 @@ import java.util.UUID
 
 data class WatchUiState(
     val urlInput: String = "",
+    val channelFilter: String = "",
     val channels: List<StreamSource> = emptyList(),
     val activeChannelIndex: Int = -1,
     val isResolving: Boolean = false,
     val resolveError: String? = null,
-    val showHud: Boolean = true,
+    val showHud: Boolean = false,
+    val isFullscreen: Boolean = false,
     val telemetry: PlayerTelemetry = PlayerTelemetry(),
 )
 
@@ -55,13 +57,17 @@ class WatchViewModel(application: Application) : AndroidViewModel(application) {
                 if (_uiState.value.activeChannelIndex >= 0) {
                     engine.refreshLiveTelemetry()
                 }
-                delay(500L)
+                delay(350L)
             }
         }
     }
 
     fun onUrlChanged(newUrl: String) {
         _uiState.update { it.copy(urlInput = newUrl, resolveError = null) }
+    }
+
+    fun onChannelFilterChanged(query: String) {
+        _uiState.update { it.copy(channelFilter = query) }
     }
 
     fun clearUrl() {
@@ -71,7 +77,13 @@ class WatchViewModel(application: Application) : AndroidViewModel(application) {
     fun addAndPlayUrl() {
         val raw = _uiState.value.urlInput.trim()
         if (raw.isBlank()) {
-            _uiState.update { it.copy(resolveError = "Paste a YouTube, .m3u8, .mpd, .ts, or video URL.") }
+            _uiState.update { it.copy(resolveError = "Paste a YouTube, .m3u, .m3u8, .mpd, or video URL.") }
+            return
+        }
+
+        val detectedType = detectStreamType(raw)
+        if (detectedType == StreamType.PLAYLIST) {
+            loadPlaylist(raw)
             return
         }
 
@@ -86,7 +98,7 @@ class WatchViewModel(application: Application) : AndroidViewModel(application) {
             id = UUID.randomUUID().toString(),
             title = deriveStreamLabel(raw),
             url = raw,
-            type = detectStreamType(raw),
+            type = detectedType,
         )
         val newIndex = _uiState.value.channels.size
         _uiState.update {
@@ -97,6 +109,44 @@ class WatchViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
         playChannel(newIndex)
+    }
+
+    private fun loadPlaylist(url: String) {
+        playJob?.cancel()
+        _uiState.update {
+            it.copy(
+                urlInput = "",
+                isResolving = true,
+                resolveError = null,
+            )
+        }
+        playJob = viewModelScope.launch {
+            val result = resolver.fetchPlaylist(url)
+            result.fold(
+                onSuccess = { parsedChannels ->
+                    _uiState.update {
+                        it.copy(
+                            channels = parsedChannels,
+                            channelFilter = "",
+                            activeChannelIndex = -1,
+                            isResolving = false,
+                            resolveError = null,
+                        )
+                    }
+                    if (parsedChannels.isNotEmpty()) {
+                        playChannel(0)
+                    }
+                },
+                onFailure = { error ->
+                    _uiState.update {
+                        it.copy(
+                            isResolving = false,
+                            resolveError = error.message?.take(160) ?: "Could not load M3U playlist",
+                        )
+                    }
+                },
+            )
+        }
     }
 
     fun playChannel(index: Int) {
@@ -170,12 +220,36 @@ class WatchViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(channels = updated, activeChannelIndex = nextActive) }
     }
 
+    fun clearQueue() {
+        _uiState.update { it.copy(channels = emptyList(), activeChannelIndex = -1, channelFilter = "") }
+    }
+
     fun togglePlayPause() = engine.togglePlayPause()
+
+    fun seekTo(seconds: Double) = engine.seekTo(seconds)
+
+    fun seekRelative(deltaSeconds: Double) = engine.seekRelative(deltaSeconds)
+
+    fun setSpeed(rate: Double) = engine.setSpeed(rate)
+
+    fun setVolume(percent: Int) = engine.setVolume(percent)
 
     fun toggleMute() = engine.toggleMute()
 
+    fun cycleAspectMode() = engine.cycleAspectMode()
+
+    fun toggleHwDecode() = engine.toggleHwDecode()
+
     fun toggleHud() {
         _uiState.update { it.copy(showHud = !it.showHud) }
+    }
+
+    fun setFullscreen(enabled: Boolean) {
+        _uiState.update { it.copy(isFullscreen = enabled) }
+    }
+
+    fun toggleFullscreen() {
+        _uiState.update { it.copy(isFullscreen = !it.isFullscreen) }
     }
 
     fun onSurfaceCreated(surface: Surface) = engine.onSurfaceCreated(surface)

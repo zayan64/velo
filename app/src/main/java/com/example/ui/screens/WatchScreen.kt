@@ -1,12 +1,23 @@
 package com.example.ui.screens
 
+import android.app.Activity
 import android.view.Surface
 import android.view.SurfaceHolder
 import android.view.SurfaceView
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
@@ -17,17 +28,27 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AspectRatio
+import androidx.compose.material.icons.rounded.Brightness6
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Forward10
+import androidx.compose.material.icons.rounded.Fullscreen
+import androidx.compose.material.icons.rounded.FullscreenExit
+import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Replay10
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material.icons.rounded.Speed
@@ -37,21 +58,35 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -62,273 +97,689 @@ import androidx.compose.ui.viewinterop.AndroidView
 import com.example.player.PlayerTelemetry
 import com.example.player.StreamSource
 import com.example.ui.WatchUiState
+import kotlinx.coroutines.delay
 import java.util.Locale
+
+private val SPEED_OPTIONS = listOf(0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0)
 
 @Composable
 fun WatchScreen(
     uiState: WatchUiState,
     onUrlChanged: (String) -> Unit,
+    onChannelFilterChanged: (String) -> Unit,
     onClearUrl: () -> Unit,
     onAddAndPlay: () -> Unit,
     onSelectChannel: (Int) -> Unit,
     onPrevChannel: () -> Unit,
     onNextChannel: () -> Unit,
     onRemoveChannel: (String) -> Unit,
+    onClearQueue: () -> Unit,
     onTogglePlayPause: () -> Unit,
+    onSeekTo: (Double) -> Unit,
+    onSeekRelative: (Double) -> Unit,
+    onSetSpeed: (Double) -> Unit,
+    onSetVolume: (Int) -> Unit,
     onToggleMute: () -> Unit,
+    onCycleAspectMode: () -> Unit,
+    onToggleHwDecode: () -> Unit,
     onToggleHud: () -> Unit,
+    onSetFullscreen: (Boolean) -> Unit,
+    onToggleFullscreen: () -> Unit,
     onSurfaceCreated: (Surface) -> Unit,
     onSurfaceChanged: (Int, Int) -> Unit,
     onSurfaceDestroyed: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val context = LocalContext.current
+    val activity = context as? Activity
     val clipboard = LocalClipboardManager.current
     val keyboard = LocalSoftwareKeyboardController.current
-    val scrollState = rememberScrollState()
+
+    var controlsVisible by remember { mutableStateOf(true) }
+    var interactionTick by remember { mutableIntStateOf(0) }
+    var speedMenuOpen by remember { mutableStateOf(false) }
+    var seekFeedback by remember { mutableStateOf<String?>(null) }
+    var dragOverlayLabel by remember { mutableStateOf<String?>(null) }
+    var isDraggingBrightness by remember { mutableStateOf(false) }
+    var isScrubbing by remember { mutableStateOf(false) }
+    var scrubPositionSec by remember { mutableFloatStateOf(0f) }
+
+    val t = uiState.telemetry
+    val hasActiveChannel = uiState.activeChannelIndex >= 0
+
+    BackHandler(enabled = uiState.isFullscreen) {
+        onSetFullscreen(false)
+    }
+
+    LaunchedEffect(controlsVisible, interactionTick, t.isPlaying, isScrubbing, speedMenuOpen) {
+        if (controlsVisible && t.isPlaying && !isScrubbing && !speedMenuOpen) {
+            delay(3500L)
+            controlsVisible = false
+        }
+    }
+
+    LaunchedEffect(seekFeedback) {
+        if (seekFeedback != null) {
+            delay(750L)
+            seekFeedback = null
+        }
+    }
+
+    val filteredChannels = remember(uiState.channels, uiState.channelFilter) {
+        val q = uiState.channelFilter.trim().lowercase(Locale.US)
+        if (q.isEmpty()) {
+            uiState.channels.mapIndexed { idx, src -> idx to src }
+        } else {
+            uiState.channels.mapIndexedNotNull { idx, src ->
+                if (src.title.lowercase(Locale.US).contains(q) ||
+                    src.group.lowercase(Locale.US).contains(q)
+                ) {
+                    idx to src
+                } else {
+                    null
+                }
+            }
+        }
+    }
+
+    val playerViewport: @Composable (Modifier) -> Unit = { boxMod ->
+        Box(
+            modifier = boxMod
+                .background(Color.Black)
+                .pointerInput(Unit) {
+                    detectTapGestures(
+                        onTap = {
+                            controlsVisible = !controlsVisible
+                            interactionTick++
+                        },
+                        onDoubleTap = { offset ->
+                            if (!t.isLive && t.durationSec > 0.0) {
+                                val delta = if (offset.x < size.width / 2f) -10.0 else 10.0
+                                onSeekRelative(delta)
+                                seekFeedback = if (delta < 0) "−10s" else "+10s"
+                                interactionTick++
+                            }
+                        },
+                    )
+                }
+                .pointerInput(t.volume) {
+                    var currentVol = t.volume.toFloat()
+                    var currentBright = activity?.window?.attributes?.screenBrightness?.takeIf { it > 0f } ?: 0.5f
+                    detectVerticalDragGestures(
+                        onDragStart = { startOffset ->
+                            isDraggingBrightness = startOffset.x < size.width / 2f
+                            currentVol = t.volume.toFloat()
+                            currentBright = activity?.window?.attributes?.screenBrightness?.takeIf { it > 0f } ?: 0.5f
+                        },
+                        onDragEnd = { dragOverlayLabel = null },
+                        onDragCancel = { dragOverlayLabel = null },
+                        onVerticalDrag = { _, dragAmount ->
+                            val delta = -dragAmount / size.height.coerceAtLeast(1)
+                            if (isDraggingBrightness && activity != null) {
+                                currentBright = (currentBright + delta * 1.4f).coerceIn(0.05f, 1.0f)
+                                val attrs = activity.window.attributes
+                                attrs.screenBrightness = currentBright
+                                activity.window.attributes = attrs
+                                dragOverlayLabel = "Brightness ${(currentBright * 100).toInt()}%"
+                            } else {
+                                currentVol = (currentVol + delta * 220f).coerceIn(0f, 200f)
+                                onSetVolume(currentVol.toInt())
+                                dragOverlayLabel = "Volume ${currentVol.toInt()}%"
+                            }
+                        },
+                    )
+                },
+        ) {
+            AndroidView(
+                factory = { ctx ->
+                    SurfaceView(ctx).apply {
+                        holder.addCallback(
+                            object : SurfaceHolder.Callback {
+                                override fun surfaceCreated(holder: SurfaceHolder) {
+                                    onSurfaceCreated(holder.surface)
+                                }
+
+                                override fun surfaceChanged(
+                                    holder: SurfaceHolder,
+                                    format: Int,
+                                    width: Int,
+                                    height: Int,
+                                ) {
+                                    onSurfaceChanged(width, height)
+                                }
+
+                                override fun surfaceDestroyed(holder: SurfaceHolder) {
+                                    onSurfaceDestroyed()
+                                }
+                            },
+                        )
+                    }
+                },
+                modifier = Modifier.fillMaxSize(),
+            )
+
+            // Loading / Buffering spinner
+            if (uiState.isResolving || (t.isBuffering && hasActiveChannel)) {
+                CircularProgressIndicator(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .align(Alignment.Center),
+                    color = MaterialTheme.colorScheme.primary,
+                    strokeWidth = 3.dp,
+                )
+            }
+
+            // Double-tap seek pill
+            AnimatedVisibility(
+                visible = seekFeedback != null,
+                enter = fadeIn(),
+                exit = fadeOut(),
+                modifier = Modifier.align(Alignment.Center),
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(24.dp),
+                    color = Color.Black.copy(alpha = 0.72f),
+                ) {
+                    Text(
+                        text = seekFeedback.orEmpty(),
+                        color = Color.White,
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp),
+                    )
+                }
+            }
+
+            // Vertical swipe brightness / volume pill
+            AnimatedVisibility(
+                visible = dragOverlayLabel != null,
+                enter = fadeIn(),
+                exit = fadeOut(),
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 18.dp),
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    color = Color.Black.copy(alpha = 0.78f),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                    ) {
+                        Icon(
+                            imageVector = if (isDraggingBrightness) Icons.Rounded.Brightness6 else Icons.Rounded.VolumeUp,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Text(
+                            text = dragOverlayLabel.orEmpty(),
+                            color = Color.White,
+                            style = MaterialTheme.typography.labelLarge,
+                        )
+                    }
+                }
+            }
+
+            // Optional telemetry HUD
+            if (uiState.showHud && hasActiveChannel) {
+                TelemetryHudPill(
+                    telemetry = t,
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(start = 10.dp, top = if (controlsVisible) 48.dp else 10.dp),
+                )
+            }
+
+            // Auto-hiding overlay controls
+            AnimatedVisibility(
+                visible = controlsVisible || !t.isPlaying,
+                enter = fadeIn(),
+                exit = fadeOut(),
+                modifier = Modifier.fillMaxSize(),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.verticalGradient(
+                                0.0f to Color.Black.copy(alpha = 0.65f),
+                                0.3f to Color.Black.copy(alpha = 0.15f),
+                                0.7f to Color.Black.copy(alpha = 0.15f),
+                                1.0f to Color.Black.copy(alpha = 0.78f),
+                            ),
+                        ),
+                ) {
+                    // Top bar inside player
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .align(Alignment.TopCenter)
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            text = t.sourceTitle.ifBlank { "Paste a link below to play" },
+                            color = Color.White,
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        OverlayChip(
+                            label = if (t.hwDecodeEnabled) "HW" else "SW",
+                            onClick = {
+                                onToggleHwDecode()
+                                interactionTick++
+                            },
+                        )
+                        OverlayChip(
+                            label = t.aspectMode.label,
+                            onClick = {
+                                onCycleAspectMode()
+                                interactionTick++
+                            },
+                        )
+                    }
+
+                    // Center transport controls
+                    if (hasActiveChannel) {
+                        Row(
+                            modifier = Modifier.align(Alignment.Center),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(18.dp),
+                        ) {
+                            if (!t.isLive) {
+                                IconButton(
+                                    onClick = {
+                                        onSeekRelative(-10.0)
+                                        seekFeedback = "−10s"
+                                        interactionTick++
+                                    },
+                                    modifier = Modifier
+                                        .size(44.dp)
+                                        .background(Color.Black.copy(alpha = 0.45f), CircleShape),
+                                ) {
+                                    Icon(Icons.Rounded.Replay10, contentDescription = "Back 10s", tint = Color.White)
+                                }
+                            }
+
+                            IconButton(
+                                onClick = {
+                                    onTogglePlayPause()
+                                    interactionTick++
+                                },
+                                modifier = Modifier
+                                    .size(56.dp)
+                                    .background(Color.Black.copy(alpha = 0.55f), CircleShape),
+                            ) {
+                                Icon(
+                                    imageVector = if (t.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                    contentDescription = if (t.isPlaying) "Pause" else "Play",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(34.dp),
+                                )
+                            }
+
+                            if (!t.isLive) {
+                                IconButton(
+                                    onClick = {
+                                        onSeekRelative(10.0)
+                                        seekFeedback = "+10s"
+                                        interactionTick++
+                                    },
+                                    modifier = Modifier
+                                        .size(44.dp)
+                                        .background(Color.Black.copy(alpha = 0.45f), CircleShape),
+                                ) {
+                                    Icon(Icons.Rounded.Forward10, contentDescription = "Forward 10s", tint = Color.White)
+                                }
+                            }
+                        }
+                    }
+
+                    // Bottom bar: scrubber + time + speed + mute + fullscreen
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .align(Alignment.BottomCenter)
+                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                    ) {
+                        if (hasActiveChannel && !t.isLive && t.durationSec > 0.0) {
+                            val displayPos = if (isScrubbing) scrubPositionSec else t.positionSec.toFloat()
+                            val maxDur = t.durationSec.toFloat().coerceAtLeast(1f)
+                            Slider(
+                                value = displayPos.coerceIn(0f, maxDur),
+                                onValueChange = {
+                                    isScrubbing = true
+                                    scrubPositionSec = it
+                                    interactionTick++
+                                },
+                                onValueChangeFinished = {
+                                    onSeekTo(scrubPositionSec.toDouble())
+                                    isScrubbing = false
+                                    interactionTick++
+                                },
+                                valueRange = 0f..maxDur,
+                                colors = SliderDefaults.colors(
+                                    thumbColor = MaterialTheme.colorScheme.primary,
+                                    activeTrackColor = MaterialTheme.colorScheme.primary,
+                                    inactiveTrackColor = Color.White.copy(alpha = 0.35f),
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(26.dp),
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            if (t.isLive && hasActiveChannel) {
+                                Surface(
+                                    shape = RoundedCornerShape(4.dp),
+                                    color = Color(0xFFD32F2F),
+                                ) {
+                                    Text(
+                                        text = "LIVE",
+                                        color = Color.White,
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                    )
+                                }
+                            } else {
+                                val shownPos = if (isScrubbing) scrubPositionSec.toDouble() else t.positionSec
+                                Text(
+                                    text = "${formatTime(shownPos)} / ${formatTime(t.durationSec)}",
+                                    color = Color.White,
+                                    style = MaterialTheme.typography.labelSmall,
+                                )
+                            }
+
+                            Spacer(modifier = Modifier.weight(1f))
+
+                            Box {
+                                OverlayChip(
+                                    label = formatSpeed(t.speed),
+                                    onClick = {
+                                        speedMenuOpen = true
+                                        interactionTick++
+                                    },
+                                )
+                                DropdownMenu(
+                                    expanded = speedMenuOpen,
+                                    onDismissRequest = { speedMenuOpen = false },
+                                ) {
+                                    SPEED_OPTIONS.forEach { rate ->
+                                        DropdownMenuItem(
+                                            text = {
+                                                Text(
+                                                    text = formatSpeed(rate),
+                                                    fontWeight = if (kotlin.math.abs(t.speed - rate) < 0.01) {
+                                                        FontWeight.Bold
+                                                    } else {
+                                                        FontWeight.Normal
+                                                    },
+                                                )
+                                            },
+                                            onClick = {
+                                                onSetSpeed(rate)
+                                                speedMenuOpen = false
+                                            },
+                                        )
+                                    }
+                                }
+                            }
+
+                            IconButton(
+                                onClick = {
+                                    onToggleMute()
+                                    interactionTick++
+                                },
+                                modifier = Modifier.size(34.dp),
+                            ) {
+                                Icon(
+                                    imageVector = if (t.isMuted || t.volume == 0) Icons.Rounded.VolumeOff else Icons.Rounded.VolumeUp,
+                                    contentDescription = "Mute",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+
+                            IconButton(
+                                onClick = {
+                                    onToggleFullscreen()
+                                    interactionTick++
+                                },
+                                modifier = Modifier.size(34.dp),
+                            ) {
+                                Icon(
+                                    imageVector = if (uiState.isFullscreen) Icons.Rounded.FullscreenExit else Icons.Rounded.Fullscreen,
+                                    contentDescription = if (uiState.isFullscreen) "Exit Fullscreen" else "Fullscreen",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(22.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (uiState.isFullscreen) {
+        playerViewport(modifier.fillMaxSize())
+        return
+    }
 
     Box(
         modifier = modifier.fillMaxSize(),
         contentAlignment = Alignment.TopCenter,
     ) {
-        Column(
+        LazyColumn(
             modifier = Modifier
                 .fillMaxWidth()
-                .widthIn(max = 640.dp)
-                .verticalScroll(scrollState)
-                .padding(horizontal = 20.dp, vertical = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+                .widthIn(max = 640.dp),
+            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Surface(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .aspectRatio(16f / 9f)
-                    .clip(MaterialTheme.shapes.large),
-                color = Color.Black,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-            ) {
-                Box(modifier = Modifier.fillMaxSize()) {
-                    AndroidView(
-                        factory = { ctx ->
-                            SurfaceView(ctx).apply {
-                                holder.addCallback(
-                                    object : SurfaceHolder.Callback {
-                                        override fun surfaceCreated(holder: SurfaceHolder) {
-                                            onSurfaceCreated(holder.surface)
-                                        }
-
-                                        override fun surfaceChanged(
-                                            holder: SurfaceHolder,
-                                            format: Int,
-                                            width: Int,
-                                            height: Int,
-                                        ) {
-                                            onSurfaceChanged(width, height)
-                                        }
-
-                                        override fun surfaceDestroyed(holder: SurfaceHolder) {
-                                            onSurfaceDestroyed()
-                                        }
-                                    },
-                                )
-                            }
-                        },
-                        modifier = Modifier.fillMaxSize(),
-                    )
-
-                    if (uiState.showHud && uiState.activeChannelIndex >= 0) {
-                        TelemetryHud(
-                            telemetry = uiState.telemetry,
-                            modifier = Modifier
-                                .align(Alignment.TopStart)
-                                .padding(10.dp),
-                        )
-                    }
-
-                    if (uiState.isResolving || uiState.telemetry.isBuffering) {
-                        CircularProgressIndicator(
-                            modifier = Modifier
-                                .align(Alignment.Center)
-                                .size(34.dp),
-                            color = MaterialTheme.colorScheme.primary,
-                            strokeWidth = 3.dp,
-                        )
-                    }
-
-                    if (uiState.activeChannelIndex < 0) {
-                        Text(
-                            text = "mpv ready • paste any YouTube, .m3u8, .mpd, or .ts link",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = Color.White.copy(alpha = 0.78f),
-                            modifier = Modifier
-                                .align(Alignment.Center)
-                                .padding(16.dp),
-                        )
-                    }
+            item(key = "player") {
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .aspectRatio(16f / 9f)
+                        .clip(MaterialTheme.shapes.large),
+                    color = Color.Black,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                ) {
+                    playerViewport(Modifier.fillMaxSize())
                 }
             }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
+            item(key = "quick_controls") {
                 Row(
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
                     verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    IconButton(
-                        onClick = onPrevChannel,
-                        enabled = uiState.channels.size > 1,
-                        modifier = Modifier.minimumInteractiveComponentSize(),
-                    ) {
-                        Icon(Icons.Rounded.SkipPrevious, contentDescription = "Previous channel")
+                    IconButton(onClick = onPrevChannel, enabled = uiState.channels.size > 1) {
+                        Icon(Icons.Rounded.SkipPrevious, contentDescription = "Previous")
                     }
-                    FilledTonalButton(
-                        onClick = onTogglePlayPause,
-                        enabled = uiState.activeChannelIndex >= 0,
-                        modifier = Modifier.height(42.dp),
-                    ) {
+                    FilledTonalButton(onClick = onTogglePlayPause, enabled = hasActiveChannel) {
                         Icon(
-                            imageVector = if (uiState.telemetry.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                            contentDescription = "Play or pause",
-                            modifier = Modifier.size(20.dp),
+                            imageVector = if (t.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
                         )
-                        Spacer(Modifier.width(6.dp))
-                        Text(if (uiState.telemetry.isPlaying) "Pause" else "Play")
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(if (t.isPlaying) "Pause" else "Play")
                     }
-                    IconButton(
-                        onClick = onNextChannel,
-                        enabled = uiState.channels.size > 1,
-                        modifier = Modifier.minimumInteractiveComponentSize(),
-                    ) {
-                        Icon(Icons.Rounded.SkipNext, contentDescription = "Next channel")
+                    IconButton(onClick = onNextChannel, enabled = uiState.channels.size > 1) {
+                        Icon(Icons.Rounded.SkipNext, contentDescription = "Next")
                     }
-                }
-
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    IconButton(
-                        onClick = onToggleMute,
-                        modifier = Modifier.minimumInteractiveComponentSize(),
-                    ) {
+                    IconButton(onClick = { controlsVisible = true; interactionTick++; speedMenuOpen = true }) {
+                        Icon(Icons.Rounded.Speed, contentDescription = "Speed")
+                    }
+                    IconButton(onClick = onCycleAspectMode) {
+                        Icon(Icons.Rounded.AspectRatio, contentDescription = "Aspect Ratio")
+                    }
+                    IconButton(onClick = onToggleHwDecode) {
                         Icon(
-                            imageVector = if (uiState.telemetry.isMuted) Icons.Rounded.VolumeOff else Icons.Rounded.VolumeUp,
-                            contentDescription = "Mute toggle",
+                            Icons.Rounded.Memory,
+                            contentDescription = "Decoder",
+                            tint = if (t.hwDecodeEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
-                    IconButton(
-                        onClick = onToggleHud,
-                        modifier = Modifier.minimumInteractiveComponentSize(),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Speed,
-                            contentDescription = "Toggle telemetry HUD",
-                            tint = if (uiState.showHud) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    IconButton(onClick = onToggleHud) {
+                        Text(
+                            text = "HUD",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = if (uiState.showHud) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                         )
+                    }
+                    IconButton(onClick = onToggleFullscreen) {
+                        Icon(Icons.Rounded.Fullscreen, contentDescription = "Fullscreen")
                     }
                 }
             }
 
-            Card(
-                shape = MaterialTheme.shapes.large,
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-            ) {
-                Column(
-                    modifier = Modifier.padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
+            item(key = "url_input") {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = MaterialTheme.shapes.large,
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)),
                 ) {
-                    OutlinedTextField(
-                        value = uiState.urlInput,
-                        onValueChange = onUrlChanged,
-                        modifier = Modifier.fillMaxWidth(),
-                        placeholder = { Text("YouTube, .m3u8, .mpd, .ts, or MKV URL…") },
-                        singleLine = true,
-                        shape = MaterialTheme.shapes.medium,
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = MaterialTheme.colorScheme.primary,
-                            unfocusedBorderColor = MaterialTheme.colorScheme.outline,
-                            focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
-                            unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
-                        ),
-                        trailingIcon = {
-                            if (uiState.urlInput.isNotEmpty()) {
-                                IconButton(onClick = onClearUrl) {
-                                    Icon(Icons.Rounded.Close, contentDescription = "Clear URL")
-                                }
-                            }
-                        },
-                        keyboardOptions = KeyboardOptions(
-                            keyboardType = KeyboardType.Uri,
-                            imeAction = ImeAction.Go,
-                        ),
-                        keyboardActions = KeyboardActions(
-                            onGo = {
-                                keyboard?.hide()
-                                onAddAndPlay()
-                            },
-                        ),
-                    )
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        FilledTonalButton(
-                            onClick = {
-                                val clip = clipboard.getText()?.text?.trim().orEmpty()
-                                if (clip.isNotEmpty()) onUrlChanged(clip)
+                        OutlinedTextField(
+                            value = uiState.urlInput,
+                            onValueChange = onUrlChanged,
+                            modifier = Modifier.fillMaxWidth(),
+                            placeholder = { Text("YouTube, .m3u, .m3u8, .mpd, or MP4 URL...") },
+                            singleLine = true,
+                            trailingIcon = {
+                                if (uiState.urlInput.isNotEmpty()) {
+                                    IconButton(onClick = onClearUrl) {
+                                        Icon(Icons.Rounded.Close, contentDescription = "Clear")
+                                    }
+                                }
                             },
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(46.dp),
-                            shape = MaterialTheme.shapes.medium,
-                        ) {
-                            Icon(Icons.Rounded.ContentPaste, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Paste")
-                        }
-                        Button(
-                            onClick = {
-                                keyboard?.hide()
-                                onAddAndPlay()
-                            },
-                            modifier = Modifier
-                                .weight(1.35f)
-                                .height(46.dp),
-                            shape = MaterialTheme.shapes.medium,
-                        ) {
-                            Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Stream")
-                        }
-                    }
-
-                    val errorText = uiState.resolveError ?: uiState.telemetry.errorMessage
-                    if (!errorText.isNullOrBlank()) {
-                        Text(
-                            text = errorText,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.error,
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Uri,
+                                imeAction = ImeAction.Go,
+                            ),
+                            keyboardActions = KeyboardActions(
+                                onGo = {
+                                    keyboard?.hide()
+                                    onAddAndPlay()
+                                },
+                            ),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = MaterialTheme.colorScheme.primary,
+                                unfocusedBorderColor = MaterialTheme.colorScheme.outline,
+                            ),
+                            shape = RoundedCornerShape(12.dp),
                         )
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            FilledTonalButton(
+                                onClick = {
+                                    val pasted = clipboard.getText()?.text?.trim().orEmpty()
+                                    if (pasted.isNotEmpty()) onUrlChanged(pasted)
+                                },
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Icon(Icons.Rounded.ContentPaste, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Paste")
+                            }
+                            Button(
+                                onClick = {
+                                    keyboard?.hide()
+                                    onAddAndPlay()
+                                },
+                                modifier = Modifier.weight(1.3f),
+                            ) {
+                                Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Stream")
+                            }
+                        }
+
+                        val err = uiState.resolveError ?: t.errorMessage
+                        if (!err.isNullOrBlank()) {
+                            Text(
+                                text = err,
+                                color = MaterialTheme.colorScheme.error,
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        }
                     }
                 }
             }
 
             if (uiState.channels.isNotEmpty()) {
-                Text(
-                    text = "Quick-Zap Queue (${uiState.channels.size})",
-                    style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.onBackground,
-                )
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    uiState.channels.forEachIndexed { idx, source ->
-                        ChannelRow(
-                            source = source,
-                            isActive = idx == uiState.activeChannelIndex,
-                            onClick = { onSelectChannel(idx) },
-                            onDelete = { onRemoveChannel(source.id) },
+                item(key = "queue_header") {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = "Quick-Zap Queue (${uiState.channels.size})",
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                        )
+                        if (uiState.channels.size > 1) {
+                            TextButton(onClick = onClearQueue) {
+                                Text("Clear")
+                            }
+                        }
+                    }
+                }
+
+                if (uiState.channels.size > 5) {
+                    item(key = "queue_search") {
+                        OutlinedTextField(
+                            value = uiState.channelFilter,
+                            onValueChange = onChannelFilterChanged,
+                            modifier = Modifier.fillMaxWidth(),
+                            placeholder = { Text("Search ${uiState.channels.size} channels...") },
+                            singleLine = true,
+                            leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
+                            trailingIcon = {
+                                if (uiState.channelFilter.isNotEmpty()) {
+                                    IconButton(onClick = { onChannelFilterChanged("") }) {
+                                        Icon(Icons.Rounded.Close, contentDescription = "Clear search")
+                                    }
+                                }
+                            },
+                            shape = RoundedCornerShape(12.dp),
                         )
                     }
+                }
+
+                itemsIndexed(
+                    items = filteredChannels,
+                    key = { _, pair -> pair.second.id },
+                ) { _, (originalIndex, channel) ->
+                    ChannelRowCard(
+                        channel = channel,
+                        isActive = originalIndex == uiState.activeChannelIndex,
+                        onSelect = { onSelectChannel(originalIndex) },
+                        onRemove = { onRemoveChannel(channel.id) },
+                    )
                 }
             }
         }
@@ -336,50 +787,65 @@ fun WatchScreen(
 }
 
 @Composable
-private fun TelemetryHud(
-    telemetry: PlayerTelemetry,
-    modifier: Modifier = Modifier,
-) {
-    val resText = if (telemetry.videoHeight > 0) "${telemetry.videoHeight}p" else "—"
-    val fpsText = if (telemetry.frameRate > 0f) String.format(Locale.US, "%.0ffps", telemetry.frameRate) else ""
-    val bufText = String.format(Locale.US, "%.1fs", telemetry.bufferedSeconds)
-    val zapText = if (telemetry.zapMs > 0L) "${telemetry.zapMs} ms" else "…"
-
+private fun OverlayChip(label: String, onClick: () -> Unit) {
     Surface(
-        modifier = modifier,
         shape = RoundedCornerShape(8.dp),
-        color = Color.Black.copy(alpha = 0.72f),
+        color = Color.Black.copy(alpha = 0.55f),
+        modifier = Modifier.clickable(onClick = onClick),
     ) {
         Text(
-            text = buildString {
-                append("MPV • ZAP ").append(zapText)
-                append(" • BUF ").append(bufText)
-                append(" • ").append(resText)
-                if (fpsText.isNotEmpty()) append(" ").append(fpsText)
-                append(" • ").append(telemetry.hwdec)
-                append(" • DROP ").append(telemetry.droppedFrames)
-            },
-            style = MaterialTheme.typography.labelSmall,
+            text = label,
             color = Color.White,
+            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
             modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
         )
     }
 }
 
 @Composable
-private fun ChannelRow(
-    source: StreamSource,
-    isActive: Boolean,
-    onClick: () -> Unit,
-    onDelete: () -> Unit,
-) {
+private fun TelemetryHudPill(telemetry: PlayerTelemetry, modifier: Modifier = Modifier) {
+    val res = if (telemetry.videoWidth > 0 && telemetry.videoHeight > 0) {
+        "${telemetry.videoWidth}x${telemetry.videoHeight}"
+    } else {
+        "—"
+    }
+    val fpsText = if (telemetry.frameRate > 0f) String.format(Locale.US, "%.0ffps", telemetry.frameRate) else ""
     Surface(
-        onClick = onClick,
-        shape = MaterialTheme.shapes.medium,
-        color = if (isActive) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
+        modifier = modifier,
+        shape = RoundedCornerShape(8.dp),
+        color = Color.Black.copy(alpha = 0.65f),
+    ) {
+        Text(
+            text = "ZAP ${telemetry.zapMs}ms • BUF ${String.format(Locale.US, "%.1fs", telemetry.bufferedSeconds)} • $res $fpsText • ${telemetry.hwdec} • DROP ${telemetry.droppedFrames}",
+            color = Color.White,
+            style = MaterialTheme.typography.labelSmall,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+        )
+    }
+}
+
+@Composable
+private fun ChannelRowCard(
+    channel: StreamSource,
+    isActive: Boolean,
+    onSelect: () -> Unit,
+    onRemove: () -> Unit,
+) {
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onSelect),
+        shape = RoundedCornerShape(14.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = if (isActive) {
+                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
+            } else {
+                MaterialTheme.colorScheme.surfaceContainer
+            },
+        ),
         border = BorderStroke(
-            width = if (isActive) 1.5.dp else 1.dp,
-            color = if (isActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
+            width = 1.dp,
+            color = if (isActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.4f),
         ),
     ) {
         Row(
@@ -394,37 +860,55 @@ private fun ChannelRow(
                 color = MaterialTheme.colorScheme.surfaceVariant,
             ) {
                 Text(
-                    text = source.type.name,
+                    text = channel.type.name,
                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                    color = if (isActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp),
                 )
             }
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = source.title,
-                    style = MaterialTheme.typography.bodyMedium,
+                    text = channel.title,
+                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    text = source.url,
+                    text = channel.group.ifBlank { channel.url },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            IconButton(
-                onClick = onDelete,
-                modifier = Modifier.minimumInteractiveComponentSize(),
-            ) {
+            IconButton(onClick = onRemove) {
                 Icon(
                     imageVector = Icons.Rounded.DeleteOutline,
-                    contentDescription = "Remove stream",
+                    contentDescription = "Remove",
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
         }
+    }
+}
+
+private fun formatTime(seconds: Double): String {
+    val total = seconds.toLong().coerceAtLeast(0L)
+    val h = total / 3600L
+    val m = (total % 3600L) / 60L
+    val s = total % 60L
+    return if (h > 0) {
+        String.format(Locale.US, "%d:%02d:%02d", h, m, s)
+    } else {
+        String.format(Locale.US, "%d:%02d", m, s)
+    }
+}
+
+private fun formatSpeed(rate: Double): String {
+    return if (rate % 1.0 == 0.0) {
+        String.format(Locale.US, "%.0f×", rate)
+    } else {
+        String.format(Locale.US, "%.2f×", rate).trimEnd('0').trimEnd('.')
+            .let { if (it.endsWith("×")) it else "${it}×" }
     }
 }

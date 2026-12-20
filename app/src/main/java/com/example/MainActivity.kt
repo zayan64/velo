@@ -1,8 +1,10 @@
 package com.example
 
 import android.Manifest
+import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
@@ -26,8 +28,8 @@ import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.PlayCircle
 import androidx.compose.material.icons.rounded.Download
-import androidx.compose.material.icons.rounded.PlayCircle
 import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.PlayCircle
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -43,6 +45,8 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -55,6 +59,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.compose.NavHost
@@ -105,6 +112,7 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun VeloRoot(viewModel: MainViewModel, watchViewModel: WatchViewModel) {
     val context = LocalContext.current
+    val activity = context as? Activity
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route ?: ROUTE_HOME
@@ -112,6 +120,31 @@ private fun VeloRoot(viewModel: MainViewModel, watchViewModel: WatchViewModel) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val watchUiState by watchViewModel.uiState.collectAsStateWithLifecycle()
     val historyItems by viewModel.historyItems.collectAsStateWithLifecycle()
+
+    val isFullscreenWatch = currentRoute == ROUTE_WATCH && watchUiState.isFullscreen
+
+    LaunchedEffect(isFullscreenWatch) {
+        val act = activity ?: return@LaunchedEffect
+        val controller = WindowCompat.getInsetsController(act.window, act.window.decorView)
+        if (isFullscreenWatch) {
+            act.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            controller.hide(WindowInsetsCompat.Type.systemBars())
+        } else {
+            act.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            controller.show(WindowInsetsCompat.Type.systemBars())
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            activity?.let { act ->
+                act.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                WindowCompat.getInsetsController(act.window, act.window.decorView)
+                    .show(WindowInsetsCompat.Type.systemBars())
+            }
+        }
+    }
 
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
@@ -210,122 +243,126 @@ private fun VeloRoot(viewModel: MainViewModel, watchViewModel: WatchViewModel) {
     Scaffold(
         modifier = Modifier.fillMaxSize(),
         containerColor = MaterialTheme.colorScheme.background,
-        contentWindowInsets = WindowInsets.safeDrawing,
+        contentWindowInsets = if (isFullscreenWatch) WindowInsets(0) else WindowInsets.safeDrawing,
         snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
         topBar = {
-            TopAppBar(
-                title = {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Text(
-                            text = stringResource(R.string.app_name),
-                            style = MaterialTheme.typography.headlineSmall.copy(
-                                fontWeight = FontWeight.Bold,
-                            ),
-                        )
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = MaterialTheme.colorScheme.primaryContainer,
+            if (!isFullscreenWatch) {
+                TopAppBar(
+                    title = {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             Text(
-                                text = "v${BuildConfig.VERSION_NAME}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                text = stringResource(R.string.app_name),
+                                style = MaterialTheme.typography.headlineSmall.copy(
+                                    fontWeight = FontWeight.Bold,
+                                ),
                             )
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = MaterialTheme.colorScheme.primaryContainer,
+                            ) {
+                                Text(
+                                    text = "v${BuildConfig.VERSION_NAME}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                )
+                            }
                         }
-                    }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.background,
-                    titleContentColor = MaterialTheme.colorScheme.onBackground,
-                ),
-            )
+                    },
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = MaterialTheme.colorScheme.background,
+                        titleContentColor = MaterialTheme.colorScheme.onBackground,
+                    ),
+                )
+            }
         },
         bottomBar = {
-            NavigationBar(
-                containerColor = MaterialTheme.colorScheme.surface,
-                windowInsets = WindowInsets.navigationBars,
-            ) {
-                val isHome = currentRoute == ROUTE_HOME
-                NavigationBarItem(
-                    selected = isHome,
-                    onClick = {
-                        navController.navigate(ROUTE_HOME) {
-                            popUpTo(navController.graph.findStartDestination().id) {
-                                saveState = true
-                            }
-                            launchSingleTop = true
-                            restoreState = true
-                        }
-                    },
-                    modifier = Modifier.testTag("nav_tab_home"),
-                    icon = {
-                        Icon(
-                            imageVector = if (isHome) Icons.Rounded.Download else Icons.Outlined.Download,
-                            contentDescription = stringResource(R.string.cd_downloader_tab),
-                        )
-                    },
-                    label = { Text(stringResource(R.string.nav_downloader)) },
-                )
-
-                val isWatch = currentRoute == ROUTE_WATCH
-                NavigationBarItem(
-                    selected = isWatch,
-                    onClick = {
-                        navController.navigate(ROUTE_WATCH) {
-                            popUpTo(navController.graph.findStartDestination().id) {
-                                saveState = true
-                            }
-                            launchSingleTop = true
-                            restoreState = true
-                        }
-                    },
-                    modifier = Modifier.testTag("nav_tab_watch"),
-                    icon = {
-                        Icon(
-                            imageVector = if (isWatch) Icons.Rounded.PlayCircle else Icons.Outlined.PlayCircle,
-                            contentDescription = stringResource(R.string.cd_watch_tab),
-                        )
-                    },
-                    label = { Text(stringResource(R.string.nav_watch)) },
-                )
-
-                val isHistory = currentRoute == ROUTE_HISTORY
-                NavigationBarItem(
-                    selected = isHistory,
-                    onClick = {
-                        navController.navigate(ROUTE_HISTORY) {
-                            popUpTo(navController.graph.findStartDestination().id) {
-                                saveState = true
-                            }
-                            launchSingleTop = true
-                            restoreState = true
-                        }
-                    },
-                    modifier = Modifier.testTag("nav_tab_history"),
-                    icon = {
-                        BadgedBox(
-                            badge = {
-                                if (historyItems.isNotEmpty()) {
-                                    Badge {
-                                        Text(
-                                            text = if (historyItems.size > 99) "99+" else historyItems.size.toString(),
-                                        )
-                                    }
+            if (!isFullscreenWatch) {
+                NavigationBar(
+                    containerColor = MaterialTheme.colorScheme.surface,
+                    windowInsets = WindowInsets.navigationBars,
+                ) {
+                    val isHome = currentRoute == ROUTE_HOME
+                    NavigationBarItem(
+                        selected = isHome,
+                        onClick = {
+                            navController.navigate(ROUTE_HOME) {
+                                popUpTo(navController.graph.findStartDestination().id) {
+                                    saveState = true
                                 }
-                            },
-                        ) {
+                                launchSingleTop = true
+                                restoreState = true
+                            }
+                        },
+                        modifier = Modifier.testTag("nav_tab_home"),
+                        icon = {
                             Icon(
-                                imageVector = if (isHistory) Icons.Rounded.History else Icons.Outlined.History,
-                                contentDescription = stringResource(R.string.cd_history_tab),
+                                imageVector = if (isHome) Icons.Rounded.Download else Icons.Outlined.Download,
+                                contentDescription = stringResource(R.string.cd_downloader_tab),
                             )
-                        }
-                    },
-                    label = { Text(stringResource(R.string.nav_history)) },
-                )
+                        },
+                        label = { Text(stringResource(R.string.nav_downloader)) },
+                    )
+
+                    val isWatch = currentRoute == ROUTE_WATCH
+                    NavigationBarItem(
+                        selected = isWatch,
+                        onClick = {
+                            navController.navigate(ROUTE_WATCH) {
+                                popUpTo(navController.graph.findStartDestination().id) {
+                                    saveState = true
+                                }
+                                launchSingleTop = true
+                                restoreState = true
+                            }
+                        },
+                        modifier = Modifier.testTag("nav_tab_watch"),
+                        icon = {
+                            Icon(
+                                imageVector = if (isWatch) Icons.Rounded.PlayCircle else Icons.Outlined.PlayCircle,
+                                contentDescription = stringResource(R.string.cd_watch_tab),
+                            )
+                        },
+                        label = { Text(stringResource(R.string.nav_watch)) },
+                    )
+
+                    val isHistory = currentRoute == ROUTE_HISTORY
+                    NavigationBarItem(
+                        selected = isHistory,
+                        onClick = {
+                            navController.navigate(ROUTE_HISTORY) {
+                                popUpTo(navController.graph.findStartDestination().id) {
+                                    saveState = true
+                                }
+                                launchSingleTop = true
+                                restoreState = true
+                            }
+                        },
+                        modifier = Modifier.testTag("nav_tab_history"),
+                        icon = {
+                            BadgedBox(
+                                badge = {
+                                    if (historyItems.isNotEmpty()) {
+                                        Badge {
+                                            Text(
+                                                text = if (historyItems.size > 99) "99+" else historyItems.size.toString(),
+                                            )
+                                        }
+                                    }
+                                },
+                            ) {
+                                Icon(
+                                    imageVector = if (isHistory) Icons.Rounded.History else Icons.Outlined.History,
+                                    contentDescription = stringResource(R.string.cd_history_tab),
+                                )
+                            }
+                        },
+                        label = { Text(stringResource(R.string.nav_history)) },
+                    )
+                }
             }
         },
     ) { innerPadding ->
@@ -334,7 +371,7 @@ private fun VeloRoot(viewModel: MainViewModel, watchViewModel: WatchViewModel) {
             startDestination = ROUTE_HOME,
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding),
+                .then(if (isFullscreenWatch) Modifier else Modifier.padding(innerPadding)),
         ) {
             composable(ROUTE_HOME) {
                 MainScreen(
@@ -354,15 +391,25 @@ private fun VeloRoot(viewModel: MainViewModel, watchViewModel: WatchViewModel) {
                 WatchScreen(
                     uiState = watchUiState,
                     onUrlChanged = watchViewModel::onUrlChanged,
+                    onChannelFilterChanged = watchViewModel::onChannelFilterChanged,
                     onClearUrl = watchViewModel::clearUrl,
                     onAddAndPlay = watchViewModel::addAndPlayUrl,
                     onSelectChannel = watchViewModel::playChannel,
                     onPrevChannel = watchViewModel::prevChannel,
                     onNextChannel = watchViewModel::nextChannel,
                     onRemoveChannel = watchViewModel::removeChannel,
+                    onClearQueue = watchViewModel::clearQueue,
                     onTogglePlayPause = watchViewModel::togglePlayPause,
+                    onSeekTo = watchViewModel::seekTo,
+                    onSeekRelative = watchViewModel::seekRelative,
+                    onSetSpeed = watchViewModel::setSpeed,
+                    onSetVolume = watchViewModel::setVolume,
                     onToggleMute = watchViewModel::toggleMute,
+                    onCycleAspectMode = watchViewModel::cycleAspectMode,
+                    onToggleHwDecode = watchViewModel::toggleHwDecode,
                     onToggleHud = watchViewModel::toggleHud,
+                    onSetFullscreen = watchViewModel::setFullscreen,
+                    onToggleFullscreen = watchViewModel::toggleFullscreen,
                     onSurfaceCreated = watchViewModel::onSurfaceCreated,
                     onSurfaceChanged = watchViewModel::onSurfaceChanged,
                     onSurfaceDestroyed = watchViewModel::onSurfaceDestroyed,
