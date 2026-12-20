@@ -4,7 +4,8 @@ import android.content.Context
 import android.os.Build
 import android.os.SystemClock
 import android.view.Surface
-import `is`.xyz.mpv.MPVLib
+import `is`.xyz.mpv.MPV
+import `is`.xyz.mpv.MPVNode
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -28,8 +29,9 @@ data class PlayerTelemetry(
     val errorMessage: String? = null,
 )
 
-class VeloMpvEngine(context: Context) : MPVLib.EventObserver {
+class VeloMpvEngine(context: Context) : MPV.EventObserver {
     private val appContext = context.applicationContext
+    private val mpv: MPV = ensureMpvInitialized(appContext)
     private var surfaceRef: WeakReference<Surface>? = null
     private var pendingStream: ResolvedStream? = null
     private var pendingStartClockMs: Long = 0L
@@ -42,17 +44,16 @@ class VeloMpvEngine(context: Context) : MPVLib.EventObserver {
     val telemetry: StateFlow<PlayerTelemetry> = _telemetry.asStateFlow()
 
     init {
-        ensureMpvInitialized(appContext)
-        MPVLib.addObserver(this)
+        mpv.addObserver(this)
     }
 
     fun onSurfaceCreated(surface: Surface) {
         surfaceRef = WeakReference(surface)
         if (!released && surface.isValid) {
             runCatching {
-                MPVLib.attachSurface(surface)
-                MPVLib.setPropertyString("vo", "gpu")
-                MPVLib.setPropertyString("force-window", "yes")
+                mpv.attachSurface(surface)
+                mpv.setPropertyString("vo", "gpu")
+                mpv.setPropertyString("force-window", "yes")
             }
             surfaceAttached = true
             pendingStream?.let { stream ->
@@ -67,7 +68,7 @@ class VeloMpvEngine(context: Context) : MPVLib.EventObserver {
     fun onSurfaceChanged(width: Int, height: Int) {
         if (!released && width > 0 && height > 0) {
             runCatching {
-                MPVLib.setPropertyString("android-surface-size", "${width}x${height}")
+                mpv.setPropertyString("android-surface-size", "${width}x${height}")
             }
         }
     }
@@ -77,9 +78,9 @@ class VeloMpvEngine(context: Context) : MPVLib.EventObserver {
         surfaceRef = null
         if (!released) {
             runCatching {
-                MPVLib.setPropertyString("vo", "null")
-                MPVLib.setPropertyString("force-window", "no")
-                MPVLib.detachSurface()
+                mpv.setPropertyString("vo", "null")
+                mpv.setPropertyString("force-window", "no")
+                mpv.detachSurface()
             }
         }
     }
@@ -110,26 +111,26 @@ class VeloMpvEngine(context: Context) : MPVLib.EventObserver {
 
         runCatching {
             // Reset any previous external audio track
-            MPVLib.setPropertyString("audio-files", "")
+            mpv.setPropertyString("audio-files", "")
 
             // Apply custom HTTP headers if provided by IPTV source
             if (resolved.source.headers.isNotEmpty()) {
                 val headerFields = resolved.source.headers.entries.joinToString(",") { "${it.key}: ${it.value}" }
-                MPVLib.setPropertyString("http-header-fields", headerFields)
+                mpv.setPropertyString("http-header-fields", headerFields)
             } else {
-                MPVLib.setPropertyString("http-header-fields", "")
+                mpv.setPropertyString("http-header-fields", "")
             }
 
             // Load main video/stream URL immediately (replaces current stream on hot decoder)
-            MPVLib.command(arrayOf("loadfile", resolved.videoUrl, "replace"))
+            mpv.command("loadfile", resolved.videoUrl, "replace")
 
             // Attach separate YouTube original M4A audio track if present
             val audioUrl = resolved.audioUrl
             if (!audioUrl.isNullOrBlank()) {
-                MPVLib.command(arrayOf("audio-add", audioUrl, "select"))
+                mpv.command("audio-add", audioUrl, "select")
             }
 
-            MPVLib.setPropertyBoolean("pause", false)
+            mpv.setPropertyBoolean("pause", false)
         }.onFailure { err ->
             awaitingFirstFrame = false
             _telemetry.update {
@@ -145,8 +146,8 @@ class VeloMpvEngine(context: Context) : MPVLib.EventObserver {
     fun togglePlayPause() {
         if (released) return
         runCatching {
-            val paused = MPVLib.getPropertyBoolean("pause") ?: false
-            MPVLib.setPropertyBoolean("pause", !paused)
+            val paused = mpv.getPropertyBoolean("pause") ?: false
+            mpv.setPropertyBoolean("pause", !paused)
             _telemetry.update { it.copy(isPlaying = paused) }
         }
     }
@@ -154,8 +155,8 @@ class VeloMpvEngine(context: Context) : MPVLib.EventObserver {
     fun toggleMute() {
         if (released) return
         runCatching {
-            val muted = MPVLib.getPropertyBoolean("mute") ?: false
-            MPVLib.setPropertyBoolean("mute", !muted)
+            val muted = mpv.getPropertyBoolean("mute") ?: false
+            mpv.setPropertyBoolean("mute", !muted)
             _telemetry.update { it.copy(isMuted = !muted) }
         }
     }
@@ -163,15 +164,15 @@ class VeloMpvEngine(context: Context) : MPVLib.EventObserver {
     fun refreshLiveTelemetry() {
         if (released) return
         runCatching {
-            val paused = MPVLib.getPropertyBoolean("pause") ?: true
-            val coreIdle = MPVLib.getPropertyBoolean("core-idle") ?: false
-            val cachePaused = MPVLib.getPropertyBoolean("paused-for-cache") ?: false
-            val cacheSec = (MPVLib.getPropertyDouble("demuxer-cache-duration") ?: 0.0).toFloat()
-            val drops = (MPVLib.getPropertyInt("frame-drop-count") ?: 0).toLong()
-            val w = MPVLib.getPropertyInt("video-params/w") ?: 0
-            val h = MPVLib.getPropertyInt("video-params/h") ?: 0
-            val fps = (MPVLib.getPropertyDouble("container-fps") ?: 0.0).toFloat()
-            val hw = MPVLib.getPropertyString("hwdec-current").orEmpty().ifBlank { "sw" }
+            val paused = mpv.getPropertyBoolean("pause") ?: true
+            val coreIdle = mpv.getPropertyBoolean("core-idle") ?: false
+            val cachePaused = mpv.getPropertyBoolean("paused-for-cache") ?: false
+            val cacheSec = (mpv.getPropertyDouble("demuxer-cache-duration") ?: 0.0).toFloat()
+            val drops = (mpv.getPropertyInt("frame-drop-count") ?: 0).toLong()
+            val w = mpv.getPropertyInt("video-params/w") ?: 0
+            val h = mpv.getPropertyInt("video-params/h") ?: 0
+            val fps = (mpv.getPropertyDouble("container-fps") ?: 0.0).toFloat()
+            val hw = mpv.getPropertyString("hwdec-current").orEmpty().ifBlank { "sw" }
 
             if (fps > 0f) applySurfaceFrameRate(fps)
 
@@ -192,9 +193,9 @@ class VeloMpvEngine(context: Context) : MPVLib.EventObserver {
 
     fun release() {
         released = true
-        MPVLib.removeObserver(this)
+        mpv.removeObserver(this)
         runCatching {
-            MPVLib.command(arrayOf("stop"))
+            mpv.command("stop")
         }
         onSurfaceDestroyed()
     }
@@ -227,10 +228,12 @@ class VeloMpvEngine(context: Context) : MPVLib.EventObserver {
         }
     }
 
-    override fun event(eventId: Int) {
+    override fun eventProperty(property: String, value: MPVNode) = Unit
+
+    override fun event(eventId: Int, data: MPVNode) {
         when (eventId) {
-            MPVLib.MpvEvent.MPV_EVENT_FILE_LOADED,
-            MPVLib.MpvEvent.MPV_EVENT_VIDEO_RECONFIG,
+            MPV.mpvEvent.MPV_EVENT_FILE_LOADED,
+            MPV.mpvEvent.MPV_EVENT_VIDEO_RECONFIG,
             -> {
                 if (awaitingFirstFrame && switchStartedElapsedMs > 0L) {
                     val elapsed = (SystemClock.elapsedRealtime() - switchStartedElapsedMs).coerceAtLeast(0L)
@@ -246,7 +249,7 @@ class VeloMpvEngine(context: Context) : MPVLib.EventObserver {
                 }
             }
 
-            MPVLib.MpvEvent.MPV_EVENT_END_FILE -> {
+            MPV.mpvEvent.MPV_EVENT_END_FILE -> {
                 if (awaitingFirstFrame) {
                     awaitingFirstFrame = false
                     _telemetry.update {
@@ -272,48 +275,51 @@ class VeloMpvEngine(context: Context) : MPVLib.EventObserver {
     }
 
     companion object {
+        private val mpvInstance = MPV()
+
         @Volatile
         private var initialized = false
 
         @Synchronized
-        private fun ensureMpvInitialized(context: Context) {
-            if (initialized) return
-            MPVLib.create(context.applicationContext)
+        private fun ensureMpvInitialized(context: Context): MPV {
+            if (initialized && mpvInstance.isInitialized()) return mpvInstance
+            mpvInstance.create(context.applicationContext)
 
             // Video output & hardware decode with seamless software fallback
-            MPVLib.setOptionString("vo", "null")
-            MPVLib.setOptionString("gpu-context", "android")
-            MPVLib.setOptionString("hwdec", "auto-safe")
-            MPVLib.setOptionString("hwdec-codecs", "h264,hevc,vp8,vp9,av1,mpeg2video,mpeg4")
-            MPVLib.setOptionString("ao", "opensles")
-            MPVLib.setOptionString("profile", "fast")
-            MPVLib.setOptionString("keep-open", "yes")
-            MPVLib.setOptionString("idle", "yes")
+            mpvInstance.setOptionString("vo", "null")
+            mpvInstance.setOptionString("gpu-context", "android")
+            mpvInstance.setOptionString("hwdec", "auto-safe")
+            mpvInstance.setOptionString("hwdec-codecs", "h264,hevc,vp8,vp9,av1,mpeg2video,mpeg4")
+            mpvInstance.setOptionString("ao", "opensles")
+            mpvInstance.setOptionString("profile", "fast")
+            mpvInstance.setOptionString("keep-open", "yes")
+            mpvInstance.setOptionString("idle", "yes")
 
             // Network resilience & aggressive cache for smooth IPTV/YouTube streaming
-            MPVLib.setOptionString("cache", "yes")
-            MPVLib.setOptionString("demuxer-max-bytes", "64MiB")
-            MPVLib.setOptionString("demuxer-max-back-bytes", "32MiB")
-            MPVLib.setOptionString("demuxer-readahead-secs", "20")
-            MPVLib.setOptionString("network-timeout", "10")
-            MPVLib.setOptionString("hls-bitrate", "max")
-            MPVLib.setOptionString(
+            mpvInstance.setOptionString("cache", "yes")
+            mpvInstance.setOptionString("demuxer-max-bytes", "64MiB")
+            mpvInstance.setOptionString("demuxer-max-back-bytes", "32MiB")
+            mpvInstance.setOptionString("demuxer-readahead-secs", "20")
+            mpvInstance.setOptionString("network-timeout", "10")
+            mpvInstance.setOptionString("hls-bitrate", "max")
+            mpvInstance.setOptionString(
                 "stream-lavf-o",
                 "reconnect=1,reconnect_streamed=1,reconnect_delay_max=5",
             )
-            MPVLib.setOptionString("tls-verify", "no")
+            mpvInstance.setOptionString("tls-verify", "no")
 
-            MPVLib.init()
+            mpvInstance.init()
 
             // Observe key properties for real-time HUD telemetry
-            MPVLib.observeProperty("pause", MPVLib.MpvFormat.MPV_FORMAT_FLAG)
-            MPVLib.observeProperty("mute", MPVLib.MpvFormat.MPV_FORMAT_FLAG)
-            MPVLib.observeProperty("paused-for-cache", MPVLib.MpvFormat.MPV_FORMAT_FLAG)
-            MPVLib.observeProperty("frame-drop-count", MPVLib.MpvFormat.MPV_FORMAT_INT64)
-            MPVLib.observeProperty("demuxer-cache-duration", MPVLib.MpvFormat.MPV_FORMAT_DOUBLE)
-            MPVLib.observeProperty("hwdec-current", MPVLib.MpvFormat.MPV_FORMAT_STRING)
+            mpvInstance.observeProperty("pause", MPV.mpvFormat.MPV_FORMAT_FLAG)
+            mpvInstance.observeProperty("mute", MPV.mpvFormat.MPV_FORMAT_FLAG)
+            mpvInstance.observeProperty("paused-for-cache", MPV.mpvFormat.MPV_FORMAT_FLAG)
+            mpvInstance.observeProperty("frame-drop-count", MPV.mpvFormat.MPV_FORMAT_INT64)
+            mpvInstance.observeProperty("demuxer-cache-duration", MPV.mpvFormat.MPV_FORMAT_DOUBLE)
+            mpvInstance.observeProperty("hwdec-current", MPV.mpvFormat.MPV_FORMAT_STRING)
 
             initialized = true
+            return mpvInstance
         }
     }
 }
