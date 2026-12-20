@@ -24,7 +24,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.History
+import androidx.compose.material.icons.outlined.PlayCircle
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.PlayCircle
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
@@ -60,14 +62,17 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.example.ui.MainViewModel
+import com.example.ui.WatchViewModel
 import com.example.ui.screens.HistoryScreen
 import com.example.ui.screens.MainScreen
+import com.example.ui.screens.WatchScreen
 import com.example.ui.theme.VeloTheme
 import kotlinx.coroutines.launch
 import java.io.File
 
 class MainActivity : ComponentActivity() {
     private val viewModel: MainViewModel by viewModels { MainViewModel.Factory }
+    private val watchViewModel: WatchViewModel by viewModels { WatchViewModel.Factory }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -76,7 +81,7 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             VeloTheme {
-                VeloRoot(viewModel = viewModel)
+                VeloRoot(viewModel = viewModel, watchViewModel = watchViewModel)
             }
         }
     }
@@ -98,13 +103,14 @@ class MainActivity : ComponentActivity() {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun VeloRoot(viewModel: MainViewModel) {
+private fun VeloRoot(viewModel: MainViewModel, watchViewModel: WatchViewModel) {
     val context = LocalContext.current
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route ?: ROUTE_HOME
 
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val watchUiState by watchViewModel.uiState.collectAsStateWithLifecycle()
     val historyItems by viewModel.historyItems.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
@@ -265,6 +271,28 @@ private fun VeloRoot(viewModel: MainViewModel) {
                     label = { Text(stringResource(R.string.nav_downloader)) },
                 )
 
+                val isWatch = currentRoute == ROUTE_WATCH
+                NavigationBarItem(
+                    selected = isWatch,
+                    onClick = {
+                        navController.navigate(ROUTE_WATCH) {
+                            popUpTo(navController.graph.findStartDestination().id) {
+                                saveState = true
+                            }
+                            launchSingleTop = true
+                            restoreState = true
+                        }
+                    },
+                    modifier = Modifier.testTag("nav_tab_watch"),
+                    icon = {
+                        Icon(
+                            imageVector = if (isWatch) Icons.Rounded.PlayCircle else Icons.Outlined.PlayCircle,
+                            contentDescription = stringResource(R.string.cd_watch_tab),
+                        )
+                    },
+                    label = { Text(stringResource(R.string.nav_watch)) },
+                )
+
                 val isHistory = currentRoute == ROUTE_HISTORY
                 NavigationBarItem(
                     selected = isHistory,
@@ -322,6 +350,24 @@ private fun VeloRoot(viewModel: MainViewModel) {
                 )
             }
 
+            composable(ROUTE_WATCH) {
+                WatchScreen(
+                    uiState = watchUiState,
+                    onUrlChanged = watchViewModel::onUrlChanged,
+                    onClearUrl = watchViewModel::clearUrl,
+                    onAddAndPlay = watchViewModel::addAndPlayUrl,
+                    onSelectChannel = watchViewModel::playChannel,
+                    onPrevChannel = watchViewModel::prevChannel,
+                    onNextChannel = watchViewModel::nextChannel,
+                    onRemoveChannel = watchViewModel::removeChannel,
+                    onTogglePlayPause = watchViewModel::togglePlayPause,
+                    onToggleMute = watchViewModel::toggleMute,
+                    onToggleHud = watchViewModel::toggleHud,
+                    onAttachSurface = watchViewModel::attachSurfaceView,
+                    onDetachSurface = watchViewModel::detachSurfaceView,
+                )
+            }
+
             composable(ROUTE_HISTORY) {
                 HistoryScreen(
                     items = historyItems,
@@ -334,4 +380,5 @@ private fun VeloRoot(viewModel: MainViewModel) {
 }
 
 private const val ROUTE_HOME = "home"
+private const val ROUTE_WATCH = "watch"
 private const val ROUTE_HISTORY = "history"
