@@ -403,16 +403,13 @@ private fun VeloRoot(viewModel: MainViewModel, watchViewModel: WatchViewModel) {
                     onSeekTo = watchViewModel::seekTo,
                     onSeekRelative = watchViewModel::seekRelative,
                     onSetSpeed = watchViewModel::setSpeed,
-                    onSetVolume = watchViewModel::setVolume,
                     onToggleMute = watchViewModel::toggleMute,
                     onCycleAspectMode = watchViewModel::cycleAspectMode,
-                    onToggleHwDecode = watchViewModel::toggleHwDecode,
                     onToggleHud = watchViewModel::toggleHud,
                     onSetFullscreen = watchViewModel::setFullscreen,
                     onToggleFullscreen = watchViewModel::toggleFullscreen,
-                    onSurfaceCreated = watchViewModel::onSurfaceCreated,
-                    onSurfaceChanged = watchViewModel::onSurfaceChanged,
-                    onSurfaceDestroyed = watchViewModel::onSurfaceDestroyed,
+                    onAttachSurfaceView = watchViewModel::attachSurfaceView,
+                    onDetachSurfaceView = watchViewModel::detachSurfaceView,
                 )
             }
 

@@ -1,8 +1,8 @@
 package com.example.ui.screens
 
 import android.app.Activity
-import android.view.Surface
-import android.view.SurfaceHolder
+import android.content.Context
+import android.media.AudioManager
 import android.view.SurfaceView
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
@@ -44,7 +44,6 @@ import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Forward10
 import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.FullscreenExit
-import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Replay10
@@ -84,6 +83,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
@@ -94,6 +94,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import com.example.player.AspectMode
 import com.example.player.PlayerTelemetry
 import com.example.player.StreamSource
 import com.example.ui.WatchUiState
@@ -118,20 +119,20 @@ fun WatchScreen(
     onSeekTo: (Double) -> Unit,
     onSeekRelative: (Double) -> Unit,
     onSetSpeed: (Double) -> Unit,
-    onSetVolume: (Int) -> Unit,
     onToggleMute: () -> Unit,
     onCycleAspectMode: () -> Unit,
-    onToggleHwDecode: () -> Unit,
     onToggleHud: () -> Unit,
     onSetFullscreen: (Boolean) -> Unit,
     onToggleFullscreen: () -> Unit,
-    onSurfaceCreated: (Surface) -> Unit,
-    onSurfaceChanged: (Int, Int) -> Unit,
-    onSurfaceDestroyed: () -> Unit,
+    onAttachSurfaceView: (SurfaceView) -> Unit,
+    onDetachSurfaceView: (SurfaceView) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
     val activity = context as? Activity
+    val audioManager = remember(context) {
+        context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+    }
     val clipboard = LocalClipboardManager.current
     val keyboard = LocalSoftwareKeyboardController.current
 
@@ -182,10 +183,19 @@ fun WatchScreen(
         }
     }
 
+    val surfaceModifier = when (t.aspectMode) {
+        AspectMode.FIT -> Modifier.fillMaxSize()
+        AspectMode.FILL -> Modifier.fillMaxSize().graphicsLayer(scaleX = 1.25f, scaleY = 1.25f)
+        AspectMode.RATIO_16_9 -> Modifier.fillMaxWidth().aspectRatio(16f / 9f)
+        AspectMode.RATIO_4_3 -> Modifier.fillMaxWidth().aspectRatio(4f / 3f)
+        AspectMode.STRETCH -> Modifier.fillMaxSize().graphicsLayer(scaleX = 1.15f, scaleY = 1.0f)
+    }
+
     val playerViewport: @Composable (Modifier) -> Unit = { boxMod ->
         Box(
             modifier = boxMod
                 .background(Color.Black)
+                .clip(RoundedCornerShape(0.dp))
                 .pointerInput(Unit) {
                     detectTapGestures(
                         onTap = {
@@ -202,14 +212,17 @@ fun WatchScreen(
                         },
                     )
                 }
-                .pointerInput(t.volume) {
-                    var currentVol = t.volume.toFloat()
+                .pointerInput(Unit) {
+                    var currentVolRatio = 0.5f
                     var currentBright = activity?.window?.attributes?.screenBrightness?.takeIf { it > 0f } ?: 0.5f
                     detectVerticalDragGestures(
                         onDragStart = { startOffset ->
                             isDraggingBrightness = startOffset.x < size.width / 2f
-                            currentVol = t.volume.toFloat()
                             currentBright = activity?.window?.attributes?.screenBrightness?.takeIf { it > 0f } ?: 0.5f
+                            if (audioManager != null) {
+                                val maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+                                currentVolRatio = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat() / maxVol
+                            }
                         },
                         onDragEnd = { dragOverlayLabel = null },
                         onDragCancel = { dragOverlayLabel = null },
@@ -221,41 +234,28 @@ fun WatchScreen(
                                 attrs.screenBrightness = currentBright
                                 activity.window.attributes = attrs
                                 dragOverlayLabel = "Brightness ${(currentBright * 100).toInt()}%"
-                            } else {
-                                currentVol = (currentVol + delta * 220f).coerceIn(0f, 200f)
-                                onSetVolume(currentVol.toInt())
-                                dragOverlayLabel = "Volume ${currentVol.toInt()}%"
+                            } else if (audioManager != null) {
+                                val maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+                                currentVolRatio = (currentVolRatio + delta * 1.4f).coerceIn(0f, 1f)
+                                val targetVol = (currentVolRatio * maxVol).toInt()
+                                audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, targetVol, 0)
+                                dragOverlayLabel = "Volume ${(currentVolRatio * 100).toInt()}%"
                             }
                         },
                     )
                 },
+            contentAlignment = Alignment.Center,
         ) {
             AndroidView(
                 factory = { ctx ->
                     SurfaceView(ctx).apply {
-                        holder.addCallback(
-                            object : SurfaceHolder.Callback {
-                                override fun surfaceCreated(holder: SurfaceHolder) {
-                                    onSurfaceCreated(holder.surface)
-                                }
-
-                                override fun surfaceChanged(
-                                    holder: SurfaceHolder,
-                                    format: Int,
-                                    width: Int,
-                                    height: Int,
-                                ) {
-                                    onSurfaceChanged(width, height)
-                                }
-
-                                override fun surfaceDestroyed(holder: SurfaceHolder) {
-                                    onSurfaceDestroyed()
-                                }
-                            },
-                        )
+                        onAttachSurfaceView(this)
                     }
                 },
-                modifier = Modifier.fillMaxSize(),
+                onRelease = { view ->
+                    onDetachSurfaceView(view)
+                },
+                modifier = surfaceModifier,
             )
 
             // Loading / Buffering spinner
@@ -367,13 +367,6 @@ fun WatchScreen(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f),
-                        )
-                        OverlayChip(
-                            label = if (t.hwDecodeEnabled) "HW" else "SW",
-                            onClick = {
-                                onToggleHwDecode()
-                                interactionTick++
-                            },
                         )
                         OverlayChip(
                             label = t.aspectMode.label,
@@ -543,7 +536,7 @@ fun WatchScreen(
                                 modifier = Modifier.size(34.dp),
                             ) {
                                 Icon(
-                                    imageVector = if (t.isMuted || t.volume == 0) Icons.Rounded.VolumeOff else Icons.Rounded.VolumeUp,
+                                    imageVector = if (t.isMuted) Icons.Rounded.VolumeOff else Icons.Rounded.VolumeUp,
                                     contentDescription = "Mute",
                                     tint = Color.White,
                                     modifier = Modifier.size(20.dp),
@@ -628,13 +621,6 @@ fun WatchScreen(
                     }
                     IconButton(onClick = onCycleAspectMode) {
                         Icon(Icons.Rounded.AspectRatio, contentDescription = "Aspect Ratio")
-                    }
-                    IconButton(onClick = onToggleHwDecode) {
-                        Icon(
-                            Icons.Rounded.Memory,
-                            contentDescription = "Decoder",
-                            tint = if (t.hwDecodeEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
                     }
                     IconButton(onClick = onToggleHud) {
                         Text(
@@ -810,13 +796,14 @@ private fun TelemetryHudPill(telemetry: PlayerTelemetry, modifier: Modifier = Mo
         "—"
     }
     val fpsText = if (telemetry.frameRate > 0f) String.format(Locale.US, "%.0ffps", telemetry.frameRate) else ""
+    val mbps = String.format(Locale.US, "%.1f Mbps", telemetry.bitrateKbps / 1000f)
     Surface(
         modifier = modifier,
         shape = RoundedCornerShape(8.dp),
         color = Color.Black.copy(alpha = 0.65f),
     ) {
         Text(
-            text = "ZAP ${telemetry.zapMs}ms • BUF ${String.format(Locale.US, "%.1fs", telemetry.bufferedSeconds)} • $res $fpsText • ${telemetry.hwdec} • DROP ${telemetry.droppedFrames}",
+            text = "ZAP ${telemetry.zapMs}ms • BUF ${String.format(Locale.US, "%.1fs", telemetry.bufferedSeconds)} • $res $fpsText • $mbps • DROP ${telemetry.droppedFrames}",
             color = Color.White,
             style = MaterialTheme.typography.labelSmall,
             modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),

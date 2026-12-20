@@ -30,7 +30,3 @@
 
 # Media3 muxer
 -dontwarn androidx.media3.**
-
-# libmpv JNI wrapper
--keep class is.xyz.mpv.** { *; }
--dontwarn is.xyz.mpv.**

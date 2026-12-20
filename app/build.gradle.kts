@@ -16,8 +16,8 @@ android {
     applicationId = "com.aistudio.velodownloader.k9m4px"
     minSdk = 24
     targetSdk = 36
-    versionCode = 30
-    versionName = "3.0.0"
+    versionCode = 31
+    versionName = "3.0.1"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -126,7 +126,12 @@ dependencies {
   implementation("com.github.teamnewpipe:NewPipeExtractor:v0.27.1")
   implementation("androidx.media3:media3-muxer:1.5.1")
   implementation("androidx.media3:media3-common:1.5.1")
-  implementation("io.github.abdallahmehiz:mpv-android-lib:0.1.12")
+  implementation("androidx.media3:media3-exoplayer:1.5.1")
+  implementation("androidx.media3:media3-exoplayer-hls:1.5.1")
+  implementation("androidx.media3:media3-exoplayer-dash:1.5.1")
+  implementation("androidx.media3:media3-datasource:1.5.1")
+  implementation("androidx.media3:media3-datasource-okhttp:1.5.1")
+  implementation("androidx.media3:media3-database:1.5.1")
   implementation(libs.okhttp)
   // implementation(libs.converter.moshi)
   // implementation(libs.firebase.ai)

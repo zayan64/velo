@@ -2,7 +2,7 @@ package com.example.ui
 
 import android.app.Application
 import android.os.SystemClock
-import android.view.Surface
+import android.view.SurfaceView
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
@@ -12,7 +12,7 @@ import com.example.player.PlayerTelemetry
 import com.example.player.StreamResolver
 import com.example.player.StreamSource
 import com.example.player.StreamType
-import com.example.player.VeloMpvEngine
+import com.example.player.VeloPlayerEngine
 import com.example.player.deriveStreamLabel
 import com.example.player.detectStreamType
 import kotlinx.coroutines.Job
@@ -39,7 +39,7 @@ data class WatchUiState(
 
 class WatchViewModel(application: Application) : AndroidViewModel(application) {
     private val resolver = StreamResolver()
-    private val engine = VeloMpvEngine(application)
+    private val engine = VeloPlayerEngine(application)
 
     private val _uiState = MutableStateFlow(WatchUiState())
     val uiState: StateFlow<WatchUiState> = _uiState.asStateFlow()
@@ -232,13 +232,9 @@ class WatchViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setSpeed(rate: Double) = engine.setSpeed(rate)
 
-    fun setVolume(percent: Int) = engine.setVolume(percent)
-
     fun toggleMute() = engine.toggleMute()
 
     fun cycleAspectMode() = engine.cycleAspectMode()
-
-    fun toggleHwDecode() = engine.toggleHwDecode()
 
     fun toggleHud() {
         _uiState.update { it.copy(showHud = !it.showHud) }
@@ -252,11 +248,9 @@ class WatchViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(isFullscreen = !it.isFullscreen) }
     }
 
-    fun onSurfaceCreated(surface: Surface) = engine.onSurfaceCreated(surface)
+    fun attachSurfaceView(surfaceView: SurfaceView) = engine.attachSurfaceView(surfaceView)
 
-    fun onSurfaceChanged(width: Int, height: Int) = engine.onSurfaceChanged(width, height)
-
-    fun onSurfaceDestroyed() = engine.onSurfaceDestroyed()
+    fun detachSurfaceView(surfaceView: SurfaceView) = engine.detachSurfaceView(surfaceView)
 
     private fun prewarmAdjacent(currentIndex: Int) {
         val channels = _uiState.value.channels
