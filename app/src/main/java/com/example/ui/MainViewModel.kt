@@ -76,6 +76,7 @@ data class DownloaderUiState(
             return metadata.options.firstOrNull { it.formatSelector == selectedFormatSelector }
                 ?: metadata.options.firstOrNull {
                     it.formatSelector.startsWith("h264_") ||
+                        it.formatSelector.startsWith("av1_") ||
                         it.formatSelector.startsWith("ytdlp_v:") ||
                         it.formatSelector.startsWith("hls_") ||
                         it.formatSelector.startsWith("web_video_")
@@ -213,6 +214,7 @@ class MainViewModel(
                     } else {
                         val standardOptions = metadata.options.filter {
                             it.formatSelector.startsWith("h264_") ||
+                                it.formatSelector.startsWith("av1_") ||
                                 it.formatSelector.startsWith("ytdlp_v:") ||
                                 it.formatSelector.startsWith("hls_") ||
                                 it.formatSelector.startsWith("web_video_")

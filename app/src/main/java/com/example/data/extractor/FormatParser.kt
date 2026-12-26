@@ -46,15 +46,17 @@ object FormatParser {
         val muxedStreams = info.videoStreams.orEmpty()
         val options = mutableListOf<VideoQualityOption>()
 
-        // 1. H.264 + AAC (universal)
+        // Keep ONLY the single smallest video option per resolution (AV1 vs H.264)
         for (targetH in TARGET_HEIGHTS) {
+            val candidates = mutableListOf<VideoQualityOption>()
+
             val h264Dash = selectVideoStream(videoOnlyStreams, targetH, preferAv1 = false)
             val h264Muxed = selectVideoStream(muxedStreams, targetH, preferAv1 = false)
             when {
                 h264Dash != null && audioUrl != null -> {
                     val vBytes = resolveKnownBytes(h264Dash.itagItem?.contentLength ?: 0L, h264Dash.content)
                     val total = if (vBytes > 0L && audioBytes > 0L) vBytes + audioBytes else maxOf(vBytes, audioBytes)
-                    options.add(
+                    candidates.add(
                         VideoQualityOption(
                             height = targetH,
                             label = "${targetH}p",
@@ -71,7 +73,7 @@ object FormatParser {
 
                 h264Muxed != null -> {
                     val mBytes = resolveKnownBytes(h264Muxed.itagItem?.contentLength ?: 0L, h264Muxed.content)
-                    options.add(
+                    candidates.add(
                         VideoQualityOption(
                             height = targetH,
                             label = "${targetH}p",
@@ -86,16 +88,13 @@ object FormatParser {
                     )
                 }
             }
-        }
 
-        // 2. AV1 + AAC (compact, Android 10+ MediaMuxer support)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && audioUrl != null) {
-            for (targetH in TARGET_HEIGHTS) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && audioUrl != null) {
                 val av1Dash = selectVideoStream(videoOnlyStreams, targetH, preferAv1 = true)
                 if (av1Dash != null) {
                     val vBytes = resolveKnownBytes(av1Dash.itagItem?.contentLength ?: 0L, av1Dash.content)
                     val total = if (vBytes > 0L && audioBytes > 0L) vBytes + audioBytes else maxOf(vBytes, audioBytes)
-                    options.add(
+                    candidates.add(
                         VideoQualityOption(
                             height = targetH,
                             label = "${targetH}p",
@@ -110,6 +109,15 @@ object FormatParser {
                     )
                 }
             }
+
+            val smallest = candidates.minWithOrNull(
+                compareBy<VideoQualityOption>(
+                    { if (it.estimatedSizeBytes > 0L) 0 else 1 },
+                    { if (it.estimatedSizeBytes > 0L) it.estimatedSizeBytes else Long.MAX_VALUE },
+                    { if (it.formatSelector.startsWith("av1_")) 0 else 1 },
+                ),
+            )
+            if (smallest != null) options.add(smallest)
         }
 
         if (bestAudio != null && audioUrl != null) {

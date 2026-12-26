@@ -332,14 +332,13 @@ private fun VideoDetailsAndQualitySection(
     onSelectQuality: (String) -> Unit,
     onDownloadClick: () -> Unit,
 ) {
-    val standardOptions = metadata.options.filter {
+    val videoOptions = metadata.options.filter {
         it.formatSelector.startsWith("h264_") ||
+            it.formatSelector.startsWith("av1_") ||
             it.formatSelector.startsWith("ytdlp_v:") ||
+            it.formatSelector.startsWith("ytdlp_c:") ||
             it.formatSelector.startsWith("hls_") ||
             it.formatSelector.startsWith("web_video_")
-    }.sortedByDescending { it.height }
-    val compactOptions = metadata.options.filter {
-        it.formatSelector.startsWith("av1_") || it.formatSelector.startsWith("ytdlp_c:")
     }.sortedByDescending { it.height }
     val audioOptions = metadata.options.filter {
         it.formatSelector.startsWith("audio_") ||
@@ -521,29 +520,14 @@ private fun VideoDetailsAndQualitySection(
                 )
             }
 
-            if (standardOptions.isNotEmpty()) {
-                if (compactOptions.isNotEmpty() || audioOptions.isNotEmpty()) {
-                    Text(
-                        text = if (isHls) "Video Resolutions (HLS)" else if (isWeb) "Detected Videos" else "Standard (H.264)",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                QualityOptionsGrid(
-                    options = standardOptions,
-                    selectedOption = selectedOption,
-                    onSelectQuality = onSelectQuality,
-                )
-            }
-
-            if (compactOptions.isNotEmpty()) {
+            if (videoOptions.isNotEmpty()) {
                 Text(
-                    text = "Compact (AV1 • Smaller size)",
+                    text = if (isHls) "Video (Smallest per resolution • HLS)" else "Video (Smallest per resolution)",
                     style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.primary,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 QualityOptionsGrid(
-                    options = compactOptions,
+                    options = videoOptions,
                     selectedOption = selectedOption,
                     onSelectQuality = onSelectQuality,
                 )

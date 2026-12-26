@@ -367,79 +367,45 @@ class YoutubeDlRepository(private val appContext: Context) {
 
         for (lbl in sortedLabels) {
             val group = byLabel[lbl].orEmpty()
-            val standard = group
-                .filter { it.codecFamily != "AV1" && it.codecFamily != "VP9" }
-                .maxWithOrNull(
-                    compareBy<Candidate>(
-                        { if (it.hasAudio) 2 else 0 },
-                        { if (it.isH264) 2 else 0 },
-                        { if (it.ext == "mp4") 1 else 0 },
-                        { it.fps },
-                        { it.tbr },
-                    ),
-                ) ?: group.maxWithOrNull(
+            // Pick ONLY the single smallest file for this resolution (known bytes first, then lowest bitrate, then compact codec)
+            val best = group.minWithOrNull(
                 compareBy<Candidate>(
-                    { if (it.hasAudio) 2 else 0 },
-                    { it.fps },
-                    { it.tbr },
+                    { if (it.sizeBytes > 0L) 0 else 1 },
+                    { if (it.sizeBytes > 0L) it.sizeBytes else Long.MAX_VALUE },
+                    { if (it.tbr > 0.0) it.tbr else Double.MAX_VALUE },
+                    {
+                        when (it.codecFamily) {
+                            "AV1" -> 0
+                            "VP9" -> 1
+                            "HEVC" -> 2
+                            "H.264" -> 3
+                            else -> 4
+                        }
+                    },
+                    { if (it.hasAudio) 0 else 1 },
+                ),
+            ) ?: continue
+
+            val fpsPart = if (best.fps >= 50) " ${best.fps}fps" else ""
+            val selector = if (best.hasAudio) {
+                "ytdlp_v:${best.formatId}"
+            } else {
+                val audioPart = bestAudioId ?: "bestaudio"
+                "ytdlp_v:${best.formatId}+$audioPart/${best.formatId}+bestaudio/best[height<=${best.height}]/best"
+            }
+            options.add(
+                VideoQualityOption(
+                    height = best.label.removeSuffix("p").toIntOrNull() ?: best.height,
+                    label = best.label,
+                    estimatedSizeBytes = best.sizeBytes,
+                    formatSelector = selector,
+                    codecSummary = "${best.codecFamily}$fpsPart",
+                    videoUrl = sourceUrl,
+                    audioUrl = null,
+                    videoBytes = best.sizeBytes,
+                    audioBytes = if (best.hasAudio) 0L else bestAudioBytes,
                 ),
             )
-
-            if (standard != null) {
-                val fpsPart = if (standard.fps >= 50) " ${standard.fps}fps" else ""
-                val selector = if (standard.hasAudio) {
-                    "ytdlp_v:${standard.formatId}"
-                } else {
-                    val audioPart = bestAudioId ?: "bestaudio"
-                    "ytdlp_v:${standard.formatId}+$audioPart/${standard.formatId}+bestaudio/best[height<=${standard.height}]/best"
-                }
-                options.add(
-                    VideoQualityOption(
-                        height = standard.label.removeSuffix("p").toIntOrNull() ?: standard.height,
-                        label = standard.label,
-                        estimatedSizeBytes = standard.sizeBytes,
-                        formatSelector = selector,
-                        codecSummary = "${standard.codecFamily}$fpsPart",
-                        videoUrl = sourceUrl,
-                        audioUrl = null,
-                        videoBytes = standard.sizeBytes,
-                        audioBytes = if (standard.hasAudio) 0L else bestAudioBytes,
-                    ),
-                )
-            }
-
-            val compact = group
-                .filter { (it.codecFamily == "AV1" || it.codecFamily == "VP9") && it.formatId != standard?.formatId }
-                .maxWithOrNull(
-                    compareBy<Candidate>(
-                        { if (it.codecFamily == "AV1") 2 else 1 },
-                        { it.fps },
-                        { it.tbr },
-                    ),
-                )
-
-            if (compact != null) {
-                val fpsPart = if (compact.fps >= 50) " ${compact.fps}fps" else ""
-                val selector = if (compact.hasAudio) {
-                    "ytdlp_c:${compact.formatId}"
-                } else {
-                    val audioPart = bestAudioId ?: "bestaudio"
-                    "ytdlp_c:${compact.formatId}+$audioPart/${compact.formatId}+bestaudio/best[height<=${compact.height}]/best"
-                }
-                options.add(
-                    VideoQualityOption(
-                        height = compact.label.removeSuffix("p").toIntOrNull() ?: compact.height,
-                        label = compact.label,
-                        estimatedSizeBytes = compact.sizeBytes,
-                        formatSelector = selector,
-                        codecSummary = "${compact.codecFamily}$fpsPart",
-                        videoUrl = sourceUrl,
-                        audioUrl = null,
-                        videoBytes = compact.sizeBytes,
-                        audioBytes = if (compact.hasAudio) 0L else bestAudioBytes,
-                    ),
-                )
-            }
         }
 
         if (bestAudio != null && bestAudioId != null) {
