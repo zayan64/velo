@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.os.Handler
 import android.os.Looper
 import android.webkit.CookieManager
+import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
@@ -19,7 +20,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -40,6 +40,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
@@ -53,6 +54,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.example.data.extractor.WebMediaExtractor
+import kotlinx.coroutines.delay
 import java.net.URI
 import java.util.Locale
 
@@ -69,8 +71,37 @@ private val SNIFF_EXTS = setOf(
     "pdf", "zip", "rar", "7z", "apk", "epub",
 )
 
+private const val JS_DOM_SCANNER = """
+(function() {
+  try {
+    var nodes = document.querySelectorAll('video, source, audio');
+    for (var i = 0; i < nodes.length; i++) {
+      var el = nodes[i];
+      var src = el.currentSrc || el.src || el.getAttribute('src') || '';
+      if (src && src.indexOf('http') === 0) {
+        var kind = (el.tagName && el.tagName.toLowerCase() === 'audio') ? 'AUDIO' : 'VIDEO';
+        window.VeloSniffer.onMediaFound(src, kind);
+      }
+    }
+    var scripts = document.querySelectorAll('script');
+    for (var j = 0; j < scripts.length; j++) {
+      var txt = scripts[j].textContent || '';
+      if (txt.indexOf('video_url') >= 0) {
+        var m = txt.match(/"video_url"\s*:\s*"([^"]+)"/);
+        if (m && m[1]) {
+          var clean = m[1].replace(/\\\//g, '/').replace(/\\u0026/g, '&');
+          if (clean.indexOf('http') === 0) {
+            window.VeloSniffer.onMediaFound(clean, 'VIDEO');
+          }
+        }
+      }
+    }
+  } catch (e) {}
+})();
+"""
+
 @OptIn(ExperimentalMaterial3Api::class)
-@SuppressLint("SetJavaScriptEnabled")
+@SuppressLint("SetJavaScriptEnabled", "JavascriptInterface")
 @Composable
 fun MediaSnifferSheet(
     pageUrl: String,
@@ -84,21 +115,73 @@ fun MediaSnifferSheet(
     var loadProgress by remember { mutableIntStateOf(0) }
     val context = LocalContext.current
 
-    val webView = remember(pageUrl) {
+    // Prefer Instagram's clean /embed/captioned/ page which avoids login walls & intent:// redirects
+    val targetUrl = remember(pageUrl) {
+        WebMediaExtractor.instagramEmbedUrlOrNull(pageUrl) ?: pageUrl
+    }
+
+    fun reportMedia(rawUrl: String, kind: String, referer: String) {
+        if (!rawUrl.startsWith("http://", ignoreCase = true) && !rawUrl.startsWith("https://", ignoreCase = true)) {
+            return
+        }
+        val cookie = runCatching {
+            CookieManager.getInstance().getCookie(rawUrl).orEmpty()
+        }.getOrDefault("")
+        mainHandler.post {
+            if (seenUrls.add(rawUrl)) {
+                detected.add(
+                    0,
+                    SniffedMediaItem(
+                        url = rawUrl,
+                        label = buildSniffedLabel(rawUrl),
+                        kind = kind,
+                        referer = referer,
+                        cookie = cookie,
+                    ),
+                )
+            }
+        }
+    }
+
+    val webView = remember(targetUrl) {
         WebView(context).apply {
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
-            settings.mediaPlaybackRequiresUserGesture = true
-            settings.userAgentString = WebMediaExtractor.MOBILE_USER_AGENT
+            settings.mediaPlaybackRequiresUserGesture = false
+            settings.userAgentString = WebMediaExtractor.DESKTOP_USER_AGENT
             settings.loadWithOverviewMode = true
             settings.useWideViewPort = true
             CookieManager.getInstance().setAcceptCookie(true)
+            addJavascriptInterface(
+                object {
+                    @JavascriptInterface
+                    fun onMediaFound(url: String, kind: String) {
+                        reportMedia(url, kind, targetUrl)
+                    }
+                },
+                "VeloSniffer",
+            )
             webChromeClient = object : WebChromeClient() {
                 override fun onProgressChanged(view: WebView?, newProgress: Int) {
                     loadProgress = newProgress
                 }
             }
             webViewClient = object : WebViewClient() {
+                override fun shouldOverrideUrlLoading(
+                    view: WebView?,
+                    request: WebResourceRequest?,
+                ): Boolean {
+                    val reqUrl = request?.url?.toString().orEmpty()
+                    // Block intent://, instagram://, tiktok://, etc. so WebView never shows ERR_UNKNOWN_URL_SCHEME
+                    return !reqUrl.startsWith("http://", ignoreCase = true) &&
+                        !reqUrl.startsWith("https://", ignoreCase = true)
+                }
+
+                override fun onPageFinished(view: WebView?, url: String?) {
+                    super.onPageFinished(view, url)
+                    view?.evaluateJavascript(JS_DOM_SCANNER, null)
+                }
+
                 override fun shouldInterceptRequest(
                     view: WebView?,
                     request: WebResourceRequest?,
@@ -107,30 +190,22 @@ fun MediaSnifferSheet(
                     if (reqUrl.startsWith("http")) {
                         val kind = classifySniffedUrl(reqUrl)
                         if (kind != null) {
-                            val cookie = runCatching {
-                                CookieManager.getInstance().getCookie(reqUrl).orEmpty()
-                            }.getOrDefault("")
-                            val referer = request?.requestHeaders?.get("Referer") ?: pageUrl
-                            mainHandler.post {
-                                if (seenUrls.add(reqUrl)) {
-                                    detected.add(
-                                        0,
-                                        SniffedMediaItem(
-                                            url = reqUrl,
-                                            label = buildSniffedLabel(reqUrl),
-                                            kind = kind,
-                                            referer = referer,
-                                            cookie = cookie,
-                                        ),
-                                    )
-                                }
-                            }
+                            val referer = request?.requestHeaders?.get("Referer") ?: targetUrl
+                            reportMedia(reqUrl, kind, referer)
                         }
                     }
                     return super.shouldInterceptRequest(view, request)
                 }
             }
-            loadUrl(pageUrl)
+            loadUrl(targetUrl)
+        }
+    }
+
+    // Re-scan DOM periodically while sheet is open so lazily-loaded <video> tags appear automatically
+    LaunchedEffect(webView) {
+        while (true) {
+            delay(1500L)
+            runCatching { webView.evaluateJavascript(JS_DOM_SCANNER, null) }
         }
     }
 
@@ -138,6 +213,7 @@ fun MediaSnifferSheet(
         onDispose {
             runCatching {
                 webView.stopLoading()
+                webView.removeJavascriptInterface("VeloSniffer")
                 webView.destroy()
             }
         }
@@ -167,7 +243,7 @@ fun MediaSnifferSheet(
                     )
                     Text(
                         text = if (detected.isEmpty()) {
-                            "Press play on the video to detect streams"
+                            "Scanning page… press play if video doesn't appear"
                         } else {
                             "${detected.size} media link(s) detected — tap one to fetch"
                         },
@@ -258,15 +334,26 @@ fun MediaSnifferSheet(
 }
 
 private fun classifySniffedUrl(url: String): String? {
-    val clean = url.substringBefore('?').substringBefore('#').lowercase(Locale.US)
+    val lower = url.lowercase(Locale.US)
+    val clean = lower.substringBefore('?').substringBefore('#')
     val ext = clean.substringAfterLast('.', "")
-    if (ext !in SNIFF_EXTS) return null
-    return when (ext) {
-        "m3u8" -> "HLS"
-        "mp4", "webm", "mkv", "mov" -> "VIDEO"
-        "mp3", "m4a", "aac", "ogg", "opus", "flac", "wav" -> "AUDIO"
-        else -> "FILE"
+    if (ext in SNIFF_EXTS) {
+        return when (ext) {
+            "m3u8" -> "HLS"
+            "mp4", "webm", "mkv", "mov" -> "VIDEO"
+            "mp3", "m4a", "aac", "ogg", "opus", "flac", "wav" -> "AUDIO"
+            else -> "FILE"
+        }
     }
+    // Catch CDN video streams without clean file extensions (skip obvious byte-range DASH fragments)
+    if (lower.contains("bytestart=") || lower.contains("byteend=")) return null
+    if (lower.contains("mime_type=video") || lower.contains("mime=video") || lower.contains("video_mp4")) {
+        return "VIDEO"
+    }
+    if (lower.contains("mime_type=audio") || lower.contains("mime=audio")) {
+        return "AUDIO"
+    }
+    return null
 }
 
 private fun buildSniffedLabel(url: String): String {
