@@ -13,7 +13,7 @@
     <string name="action_delete">Remove entry</string>
     <string name="select_quality">Select format &amp; quality</string>
     <string name="status_fetching">Checking link &amp; formats…</string>
-    <string name="status_updating_extractor">Updating extractor and retrying…</string>
+    <string name="status_updating_extractor">Scanning page in background…</string>
     <string name="status_preparing">Preparing download…</string>
     <string name="status_merging">Merging video &amp; audio…</string>
     <string name="status_saving">Saving to Downloads…</string>

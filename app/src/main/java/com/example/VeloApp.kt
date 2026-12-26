@@ -11,7 +11,7 @@ import kotlin.concurrent.thread
 class VeloApp : Application() {
     val database: HistoryDatabase by lazy { HistoryDatabase.getInstance(this) }
     val historyRepository: HistoryRepository by lazy { HistoryRepository(database.historyDao()) }
-    val youtubeDlRepository: YoutubeDlRepository by lazy { YoutubeDlRepository() }
+    val youtubeDlRepository: YoutubeDlRepository by lazy { YoutubeDlRepository(this) }
 
     override fun onCreate() {
         super.onCreate()
