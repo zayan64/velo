@@ -175,7 +175,7 @@ fun MainScreen(
                 is FetchState.Error -> {
                     FetchErrorCard(
                         message = fetch.message,
-                        showScanButton = fetch.needsBrowserScan || uiState.urlInput.trim().startsWith("http", ignoreCase = true),
+                        showScanButton = fetch.needsBrowserScan,
                         onRetry = onFetchClick,
                         onScanPage = onOpenScanner,
                     )

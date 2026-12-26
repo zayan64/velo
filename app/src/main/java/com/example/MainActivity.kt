@@ -219,9 +219,16 @@ private fun VeloRoot(viewModel: MainViewModel, watchViewModel: WatchViewModel) {
             return
         }
 
-        val isAudio = filePath?.endsWith(".m4a", ignoreCase = true) == true ||
-            context.contentResolver.getType(uri)?.startsWith("audio/") == true
-        val mimeType = if (isAudio) "audio/*" else "video/mp4"
+        val resolverMime = runCatching { context.contentResolver.getType(uri) }.getOrNull()
+        val ext = filePath?.substringAfterLast('.', "")?.lowercase().orEmpty()
+        val mappedMime = if (ext.isNotBlank()) android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) else null
+        val mimeType = when {
+            !resolverMime.isNullOrBlank() && resolverMime != "application/octet-stream" -> resolverMime
+            !mappedMime.isNullOrBlank() -> mappedMime
+            ext in setOf("mp4", "mkv", "webm", "ts", "mov") -> "video/*"
+            ext in setOf("m4a", "mp3", "aac", "opus", "ogg", "flac", "wav") -> "audio/*"
+            else -> "*/*"
+        }
 
         val viewIntent = Intent(Intent.ACTION_VIEW).apply {
             setDataAndType(uri, mimeType)

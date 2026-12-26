@@ -6,6 +6,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlin.coroutines.coroutineContext
@@ -177,9 +178,7 @@ object UniversalDownloader {
         // Fast parallel Range download for files >= 2 MB when server supports byte ranges
         if (supportsRanges && expectedSize >= 2L * 1024L * 1024L && connections > 1) {
             val parallelResult = runCatching {
-                val raf = RandomAccessFile(outputFile, "rw")
-                raf.setLength(expectedSize)
-                raf.close()
+                RandomAccessFile(outputFile, "rw").use { it.setLength(expectedSize) }
 
                 val downloaded = AtomicLong(0L)
                 val chunkSize = (expectedSize + connections - 1) / connections
@@ -222,6 +221,9 @@ object UniversalDownloader {
                     }.awaitAll()
                 }
                 outputFile
+            }
+            parallelResult.exceptionOrNull()?.let { err ->
+                if (err is CancellationException) throw err
             }
             if (parallelResult.isSuccess) return@withContext outputFile
         }

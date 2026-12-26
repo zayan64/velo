@@ -63,8 +63,11 @@ object ExtractorUpdater {
         val now = System.currentTimeMillis()
         val last = prefs.getLong(KEY_LAST_ERROR_UPDATE_MS, 0L)
         if (now - last < ERROR_UPDATE_COOLDOWN_MS) return false
-        prefs.edit().putLong(KEY_LAST_ERROR_UPDATE_MS, now).apply()
-        return update(context, channel)
+        val ok = update(context, channel)
+        if (ok) {
+            prefs.edit().putLong(KEY_LAST_ERROR_UPDATE_MS, now).apply()
+        }
+        return ok
     }
 
     fun scheduleUpdates(context: Context) {

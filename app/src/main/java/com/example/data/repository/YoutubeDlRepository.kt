@@ -11,6 +11,8 @@ import com.example.data.extractor.VideoMetadata
 import com.example.data.extractor.VideoQualityOption
 import com.yausername.youtubedl_android.YoutubeDL
 import com.yausername.youtubedl_android.YoutubeDLRequest
+import kotlinx.coroutines.CancellationException
+import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -141,7 +143,7 @@ class YoutubeDlRepository(private val appContext: Context) {
         }
 
         // Tier 3: On-device yt-dlp (with Python 3.14 + curl_cffi TLS impersonation + QuickJS)
-        val ytdlpResult = resolveWithYtDlp(url, allowAutoUpdate = true, onUpdatingExtractor = onUpdatingExtractor)
+        val ytdlpResult = resolveWithYtDlp(url, referer = referer, cookie = cookie, allowAutoUpdate = true, onUpdatingExtractor = onUpdatingExtractor)
         if (ytdlpResult.isSuccess) {
             return@withContext ytdlpResult
         }
@@ -225,6 +227,8 @@ class YoutubeDlRepository(private val appContext: Context) {
 
     private suspend fun resolveWithYtDlp(
         url: String,
+        referer: String? = null,
+        cookie: String? = null,
         allowAutoUpdate: Boolean,
         onUpdatingExtractor: () -> Unit,
     ): Result<VideoMetadata> {
@@ -244,10 +248,13 @@ class YoutubeDlRepository(private val appContext: Context) {
             addOption("--cache-dir", cacheDir.absolutePath)
             addOption("--socket-timeout", "15")
             addOption("--extractor-retries", "2")
+            if (!referer.isNullOrBlank()) addOption("--referer", referer)
+            if (!cookie.isNullOrBlank()) addOption("--add-header", "Cookie:$cookie")
         }
 
+        val processId = "fetch_${UUID.randomUUID()}"
         return try {
-            val rawOut = YoutubeDL.getInstance().execute(req).out.trim()
+            val rawOut = YoutubeDL.getInstance().execute(req, processId).out.trim()
             if (rawOut.isBlank()) {
                 throw IllegalStateException("Empty response from yt-dlp")
             }
@@ -275,6 +282,9 @@ class YoutubeDlRepository(private val appContext: Context) {
                     options = options,
                 ),
             )
+        } catch (cancelled: CancellationException) {
+            runCatching { YoutubeDL.getInstance().destroyProcessById(processId) }
+            throw cancelled
         } catch (e: Exception) {
             val msg = e.message.orEmpty().lowercase(Locale.US)
             val isNetworkError = msg.contains("failed to resolve") ||
@@ -294,7 +304,7 @@ class YoutubeDlRepository(private val appContext: Context) {
                 onUpdatingExtractor()
                 val updated = ExtractorUpdater.updateIfCooldownElapsed(appContext)
                 if (updated) {
-                    return resolveWithYtDlp(url, allowAutoUpdate = false, onUpdatingExtractor = onUpdatingExtractor)
+                    return resolveWithYtDlp(url, referer = referer, cookie = cookie, allowAutoUpdate = false, onUpdatingExtractor = onUpdatingExtractor)
                 }
             }
             Result.failure(e)

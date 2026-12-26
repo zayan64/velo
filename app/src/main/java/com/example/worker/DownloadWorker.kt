@@ -265,6 +265,8 @@ class DownloadWorker(
                     addOption("--concurrent-fragments", "4")
                     addOption("--socket-timeout", "15")
                     addOption("--retries", "3")
+                    if (!referer.isNullOrBlank()) addOption("--referer", referer)
+                    if (!cookie.isNullOrBlank()) addOption("--add-header", "Cookie:$cookie")
                     addOption("-o", outTemplate)
                 }
 

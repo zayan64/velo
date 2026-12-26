@@ -111,7 +111,14 @@ class MainViewModel(
     }
 
     fun onUrlChanged(newUrl: String) {
-        _uiState.update { it.copy(urlInput = newUrl) }
+        _uiState.update { state ->
+            val changed = newUrl.trim() != state.urlInput.trim()
+            state.copy(
+                urlInput = newUrl,
+                lastReferer = if (changed) null else state.lastReferer,
+                lastCookie = if (changed) null else state.lastCookie,
+            )
+        }
     }
 
     fun clearUrl() {
@@ -373,10 +380,10 @@ class MainViewModel(
                 val quality = existing?.qualityLabel?.takeIf { it.isNotBlank() } ?: fallbackQuality
 
                 val progress = info.progress
-                val workPercent = progress.getFloat(DownloadWorker.KEY_PROGRESS_PERCENT, 0f)
-                val percent = maxOf(workPercent, existing?.progressPercent ?: 0f)
-                val workDownloadedMb = progress.getFloat(DownloadWorker.KEY_DOWNLOADED_MB, 0f)
-                val downloadedMb = maxOf(workDownloadedMb, existing?.downloadedMb ?: 0f)
+                val workPercent = progress.getFloat(DownloadWorker.KEY_PROGRESS_PERCENT, -1f)
+                val percent = if (workPercent >= 0f) workPercent else (existing?.progressPercent ?: 0f)
+                val workDownloadedMb = progress.getFloat(DownloadWorker.KEY_DOWNLOADED_MB, -1f)
+                val downloadedMb = if (workDownloadedMb >= 0f) workDownloadedMb else (existing?.downloadedMb ?: 0f)
                 val workTotalMb = progress.getFloat(DownloadWorker.KEY_TOTAL_MB, 0f)
                 val totalMb = if (workTotalMb > 0f) workTotalMb else (existing?.totalMb ?: 0f)
                 val workSpeed = progress.getString(DownloadWorker.KEY_SPEED).orEmpty()
@@ -473,8 +480,8 @@ class MainViewModel(
     }
 
     private fun extractUrlFromText(text: String): String? {
-        val match = URL_REGEX.find(text) ?: return text.trim().takeIf { it.startsWith("http") }
-        return match.value
+        val raw = URL_REGEX.find(text)?.value ?: text.trim().takeIf { it.startsWith("http", ignoreCase = true) } ?: return null
+        return raw.trimEnd { it == '.' || it == ',' || it == ')' || it == ']' || it == '!' || it == '?' || it == ';' || it == ':' || it == '"' || it == '\'' }
     }
 
     private fun bytesToMb(bytes: Long): Float {
