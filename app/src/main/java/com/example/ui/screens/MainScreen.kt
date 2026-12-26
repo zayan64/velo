@@ -39,6 +39,7 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.AudioFile
 import androidx.compose.material.icons.rounded.InsertDriveFile
+import androidx.compose.material.icons.rounded.TravelExplore
 import androidx.compose.material.icons.rounded.VideoFile
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -82,6 +83,8 @@ import com.example.data.extractor.VideoQualityOption
 import com.example.ui.ActiveDownloadState
 import com.example.ui.DownloaderUiState
 import com.example.ui.FetchState
+import com.example.ui.components.MediaSnifferSheet
+import com.example.ui.components.SniffedMediaItem
 import com.example.worker.DownloadWorker
 import java.util.Locale
 
@@ -96,6 +99,9 @@ fun MainScreen(
     onCancelDownload: () -> Unit,
     onOpenSavedVideo: (filePath: String?, contentUri: String?) -> Unit,
     onDismissBanner: () -> Unit,
+    onOpenScanner: () -> Unit = {},
+    onDismissScanner: () -> Unit = {},
+    onSniffedMediaSelected: (SniffedMediaItem) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val clipboard = LocalClipboardManager.current
@@ -169,7 +175,9 @@ fun MainScreen(
                 is FetchState.Error -> {
                     FetchErrorCard(
                         message = fetch.message,
+                        showScanButton = fetch.needsBrowserScan || uiState.urlInput.trim().startsWith("http", ignoreCase = true),
                         onRetry = onFetchClick,
+                        onScanPage = onOpenScanner,
                     )
                 }
 
@@ -186,6 +194,14 @@ fun MainScreen(
 
             Spacer(modifier = Modifier.height(12.dp))
         }
+    }
+
+    uiState.scannerUrl?.let { scanUrl ->
+        MediaSnifferSheet(
+            pageUrl = scanUrl,
+            onMediaSelected = onSniffedMediaSelected,
+            onDismiss = onDismissScanner,
+        )
     }
 }
 
@@ -317,28 +333,32 @@ private fun VideoDetailsAndQualitySection(
     onDownloadClick: () -> Unit,
 ) {
     val standardOptions = metadata.options.filter {
-        it.formatSelector.startsWith("h264_") || it.formatSelector.startsWith("ytdlp_v:")
+        it.formatSelector.startsWith("h264_") ||
+            it.formatSelector.startsWith("hls_") ||
+            it.formatSelector.startsWith("web_video_")
     }.sortedByDescending { it.height }
     val compactOptions = metadata.options.filter {
-        it.formatSelector.startsWith("av1_") || it.formatSelector.startsWith("ytdlp_c:")
+        it.formatSelector.startsWith("av1_")
     }.sortedByDescending { it.height }
     val audioOptions = metadata.options.filter {
         it.formatSelector.startsWith("audio_") ||
-            it.formatSelector.startsWith("ytdlp_audio:") ||
-            it.formatSelector.startsWith("ytdlp:bestaudio")
+            it.formatSelector.startsWith("web_audio_")
     }
     val fileOptions = metadata.options.filter { it.formatSelector == "direct_file" }
     val isDirectFile = fileOptions.isNotEmpty()
-    val isYtDlp = metadata.options.any { it.formatSelector.startsWith("ytdlp") }
+    val isHls = metadata.options.any { it.formatSelector.startsWith("hls_") }
+    val isWeb = metadata.options.any { it.formatSelector.startsWith("web_") }
 
     val sourceBadge = when {
         isDirectFile -> if (metadata.uploader.contains("Parallel", ignoreCase = true)) "DIRECT • 6×" else "DIRECT FILE"
-        isYtDlp -> "YT-DLP • 8×"
+        isHls -> "HLS • 6×"
+        isWeb -> "WEB"
         else -> "FAST"
     }
     val badgeColor = when {
         isDirectFile -> MaterialTheme.colorScheme.secondary
-        isYtDlp -> MaterialTheme.colorScheme.primary
+        isHls -> MaterialTheme.colorScheme.primary
+        isWeb -> MaterialTheme.colorScheme.primary
         else -> MaterialTheme.colorScheme.secondary
     }
 
@@ -499,7 +519,7 @@ private fun VideoDetailsAndQualitySection(
             if (standardOptions.isNotEmpty()) {
                 if (compactOptions.isNotEmpty() || audioOptions.isNotEmpty()) {
                     Text(
-                        text = if (isYtDlp) "Video • Standard" else "Standard (H.264)",
+                        text = if (isHls) "Video Resolutions (HLS)" else if (isWeb) "Detected Videos" else "Standard (H.264)",
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -513,7 +533,7 @@ private fun VideoDetailsAndQualitySection(
 
             if (compactOptions.isNotEmpty()) {
                 Text(
-                    text = if (isYtDlp) "Compact (AV1 / VP9 • Smaller size)" else "Compact (AV1 • Smaller size)",
+                    text = "Compact (AV1 • Smaller size)",
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.primary,
                 )
@@ -574,10 +594,8 @@ private fun VideoDetailsAndQualitySection(
                     val tag = when {
                         selectedOption.formatSelector == "direct_file" -> selectedOption.label
                         selectedOption.formatSelector.startsWith("audio_") -> "${selectedOption.label} M4A"
-                        selectedOption.formatSelector.startsWith("ytdlp_audio:") -> {
-                            val ext = selectedOption.codecSummary.substringBefore(" •").trim().ifBlank { "Audio" }
-                            "${selectedOption.label} $ext"
-                        }
+                        selectedOption.formatSelector.startsWith("web_audio_") -> "${selectedOption.label} ${selectedOption.codecSummary}"
+                        selectedOption.formatSelector.startsWith("hls_") -> "${selectedOption.label} HLS"
                         selectedOption.formatSelector.startsWith("av1_") -> "${selectedOption.label} AV1"
                         selectedOption.formatSelector.startsWith("h264_") -> "${selectedOption.label} H.264"
                         else -> {
@@ -1019,7 +1037,9 @@ private fun FetchingCard(isUpdatingExtractor: Boolean) {
 @Composable
 private fun FetchErrorCard(
     message: String,
+    showScanButton: Boolean = false,
     onRetry: () -> Unit,
+    onScanPage: () -> Unit = {},
 ) {
     Card(
         shape = MaterialTheme.shapes.large,
@@ -1049,11 +1069,30 @@ private fun FetchErrorCard(
                     color = MaterialTheme.colorScheme.onSurface,
                 )
             }
-            OutlinedButton(
-                onClick = onRetry,
-                modifier = Modifier.minimumInteractiveComponentSize(),
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(text = stringResource(R.string.action_retry))
+                if (showScanButton) {
+                    Button(
+                        onClick = onScanPage,
+                        modifier = Modifier.minimumInteractiveComponentSize(),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.TravelExplore,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Scan Page")
+                    }
+                }
+                OutlinedButton(
+                    onClick = onRetry,
+                    modifier = Modifier.minimumInteractiveComponentSize(),
+                ) {
+                    Text(text = stringResource(R.string.action_retry))
+                }
             }
         }
     }

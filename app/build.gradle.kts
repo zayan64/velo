@@ -16,8 +16,8 @@ android {
     applicationId = "com.aistudio.velodownloader.k9m4px"
     minSdk = 24
     targetSdk = 36
-    versionCode = 35
-    versionName = "4.0.2"
+    versionCode = 36
+    versionName = "5.0.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -71,8 +71,6 @@ android {
   }
   packaging {
     jniLibs {
-      useLegacyPackaging = true
-      pickFirsts += listOf("**/libffmpeg.so", "**/libc++_shared.so")
     }
   }
   testOptions { unitTests { isIncludeAndroidResources = true } }
@@ -125,9 +123,6 @@ dependencies {
   implementation(libs.coil.compose)
   coreLibraryDesugaring("com.android.tools:desugar_jdk_libs_nio:2.1.5")
   implementation("com.github.teamnewpipe:NewPipeExtractor:v0.27.1")
-  implementation("io.github.junkfood02.youtubedl-android:library:0.18.1")
-  implementation("io.github.junkfood02.youtubedl-android:ffmpeg:0.18.1")
-  implementation("io.github.junkfood02.youtubedl-android:aria2c:0.18.1")
   implementation("androidx.media3:media3-muxer:1.5.1")
   implementation("androidx.media3:media3-common:1.5.1")
   implementation("androidx.media3:media3-exoplayer:1.5.1")

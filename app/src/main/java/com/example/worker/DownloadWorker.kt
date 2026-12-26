@@ -19,9 +19,8 @@ import com.example.R
 import com.example.VeloApp
 import android.webkit.MimeTypeMap
 import com.example.data.extractor.NewPipeDownloader
+import com.example.data.extractor.HlsDownloader
 import com.example.data.extractor.UniversalDownloader
-import com.yausername.youtubedl_android.YoutubeDL
-import com.yausername.youtubedl_android.YoutubeDLRequest
 import com.example.data.repository.YoutubeDlRepository
 import com.example.data.local.DownloadHistoryEntity
 import com.example.data.local.DownloadStatus
@@ -61,6 +60,8 @@ class DownloadWorker(
         val isAv1 = inputData.getBoolean(KEY_IS_AV1, false)
         val isAudioOnly = inputData.getBoolean(KEY_IS_AUDIO_ONLY, false)
         val formatSelector = inputData.getString(KEY_FORMAT_SELECTOR).orEmpty()
+        val referer = inputData.getString(KEY_REFERER).orEmpty().ifBlank { null }
+        val cookie = inputData.getString(KEY_COOKIE).orEmpty().ifBlank { null }
 
         if (videoUrl.isBlank() || streamVideoUrl.isBlank()) {
             return@withContext Result.failure(
@@ -85,7 +86,7 @@ class DownloadWorker(
         val downloader = NewPipeDownloader.instance
 
         try {
-            if (formatSelector == "direct_file") {
+            if (formatSelector == "direct_file" || formatSelector.startsWith("web_video_") || formatSelector.startsWith("web_audio_")) {
                 val directInfo = UniversalDownloader.probeDirectFile(streamVideoUrl)
                 val targetName = directInfo?.fileName ?: title
                 val mimeType = directInfo?.mimeType ?: "application/octet-stream"
@@ -161,51 +162,31 @@ class DownloadWorker(
                 )
             }
 
-            if (formatSelector.startsWith("ytdlp:") ||
-                formatSelector.startsWith("ytdlp_v:") ||
-                formatSelector.startsWith("ytdlp_c:") ||
-                formatSelector.startsWith("ytdlp_audio:")
-            ) {
-                val ytdlpSelector = formatSelector.substringAfter(':').ifBlank { "best" }
-                if (!app.ensureYoutubeDlInitialized()) {
-                    throw IllegalStateException("yt-dlp engine failed to initialize")
-                }
-
-                val outTemplate = File(tempDir, "${safeBaseName}_%(title).60s.%(ext)s").absolutePath
-                val request = YoutubeDLRequest(videoUrl).apply {
-                    addOption("-f", ytdlpSelector)
-                    addOption("--no-playlist")
-                    addOption("--no-mtime")
-                    addOption("--newline")
-                    addOption("-o", outTemplate)
-                    if (!isAudioOnly) {
-                        addOption("--merge-output-format", "mp4")
-                    }
-                    if (app.isAria2cReady) {
-                        addOption("--downloader", "libaria2c.so")
-                        addOption("--downloader-args", "aria2c:-x 8 -s 8 -k 1M")
-                    }
-                }
-
-                var lastYtEmit = 0L
-                YoutubeDL.getInstance().execute(request, processId) { progress, etaInSeconds, line ->
+            if (formatSelector.startsWith("hls_") || formatSelector == "hls_stream") {
+                val tempOut = File(tempDir, "${safeBaseName}_${qualityLabel}.ts")
+                var lastHlsEmit = 0L
+                val produced = HlsDownloader.downloadHlsStream(
+                    playlistUrl = streamVideoUrl,
+                    outputFile = tempOut,
+                    tempDir = tempDir,
+                    referer = referer,
+                    cookie = cookie,
+                    concurrency = 6,
+                ) { doneBytes, pct ->
                     val now = System.currentTimeMillis()
-                    if (now - lastYtEmit >= 250L || progress >= 99.9f) {
-                        lastYtEmit = now
-                        val pct = progress.coerceIn(0f, 100f)
-                        val etaText = if (etaInSeconds > 0L) " • ${etaInSeconds}s left" else ""
-                        val speedLabel = if (app.isAria2cReady) "aria2 8x$etaText" else etaText.trimStart(' ', '•')
+                    if (now - lastHlsEmit >= 200L || pct >= 99.9f) {
+                        lastHlsEmit = now
                         DownloadProgressBus.update(
                             LiveDownloadProgress(
                                 workId = processId,
                                 progressPercent = pct,
-                                downloadedMb = 0f,
+                                downloadedMb = bytesToMb(doneBytes),
                                 totalMb = 0f,
-                                speed = speedLabel,
-                                stage = if (pct >= 99.9f) STAGE_MERGING else STAGE_DOWNLOADING,
+                                speed = "HLS 6×",
+                                stage = if (pct >= 96f) STAGE_SAVING else STAGE_DOWNLOADING,
                             ),
                         )
-                        if (now - lastNotificationUpdateMs >= 500L) {
+                        if (now - lastNotificationUpdateMs >= 450L) {
                             lastNotificationUpdateMs = now
                             notificationManager.notify(
                                 notificationId,
@@ -213,23 +194,16 @@ class DownloadWorker(
                                     title = title,
                                     percent = pct.toInt(),
                                     indeterminate = pct <= 0f,
-                                    statusText = "${pct.toInt()}% • ${speedLabel.ifBlank { line.take(28) }}",
+                                    statusText = "${pct.toInt()}% • HLS 6× • ${String.format(Locale.US, "%.1f MB", bytesToMb(doneBytes))}",
                                 ).notification,
                             )
                         }
                     }
                 }
 
-                val produced = tempDir.listFiles()
-                    ?.filter { it.isFile && !it.name.endsWith(".part") && !it.name.endsWith(".ytdl") && !it.name.endsWith(".aria2") && it.length() > 0L }
-                    ?.maxByOrNull { it.length() }
-                    ?: throw IllegalStateException("yt-dlp completed but no output file was created")
-
-                val ext = produced.extension.lowercase(Locale.US).ifBlank { if (isAudioOnly) "m4a" else "mp4" }
-                val mimeType = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
-                    ?: if (isAudioOnly) "audio/mp4" else "video/mp4"
+                val ext = produced.extension.lowercase(Locale.US).ifBlank { "ts" }
+                val mimeType = if (ext == "mp4") "video/mp4" else "video/mp2t"
                 val finalName = "${safeBaseName}_${qualityLabel}.$ext"
-
                 val saved = MediaStoreSaver.saveAnyFileToDownloads(
                     context = applicationContext,
                     sourceFile = produced,
@@ -474,7 +448,7 @@ class DownloadWorker(
                 if (e is CancellationException || e.message?.contains("403") != true) {
                     throw e
                 }
-                val refreshed = YoutubeDlRepository(applicationContext).fetchVideoMetadata(videoUrl).getOrNull()
+                val refreshed = YoutubeDlRepository().fetchVideoMetadata(videoUrl).getOrNull()
                     ?: throw e
                 val matched = refreshed.options.firstOrNull {
                     it.label == qualityLabel &&
@@ -698,6 +672,8 @@ class DownloadWorker(
         const val KEY_IS_AV1 = "is_av1"
         const val KEY_IS_AUDIO_ONLY = "is_audio_only"
         const val KEY_FORMAT_SELECTOR = "format_selector"
+        const val KEY_REFERER = "referer"
+        const val KEY_COOKIE = "cookie"
 
         const val STAGE_PREPARING = "PREPARING"
         const val STAGE_DOWNLOADING = "DOWNLOADING"

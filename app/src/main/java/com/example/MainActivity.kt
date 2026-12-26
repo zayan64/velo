@@ -384,6 +384,9 @@ private fun VeloRoot(viewModel: MainViewModel, watchViewModel: WatchViewModel) {
                     onCancelDownload = viewModel::cancelDownload,
                     onOpenSavedVideo = ::openVideo,
                     onDismissBanner = viewModel::dismissDownloadBanner,
+                    onOpenScanner = viewModel::openBrowserScanner,
+                    onDismissScanner = viewModel::closeBrowserScanner,
+                    onSniffedMediaSelected = viewModel::onSniffedMediaSelected,
                 )
             }
 

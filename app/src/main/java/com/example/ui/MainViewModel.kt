@@ -20,7 +20,9 @@ import com.example.data.extractor.VideoMetadata
 import com.example.data.extractor.VideoQualityOption
 import com.example.data.local.DownloadHistoryEntity
 import com.example.data.repository.HistoryRepository
+import com.example.data.repository.NeedsBrowserScanException
 import com.example.data.repository.YoutubeDlRepository
+import com.example.ui.components.SniffedMediaItem
 import com.example.worker.DownloadProgressBus
 import com.example.worker.DownloadWorker
 import kotlinx.coroutines.Job
@@ -38,7 +40,7 @@ sealed interface FetchState {
     data object Idle : FetchState
     data class Loading(val isUpdatingExtractor: Boolean = false) : FetchState
     data class Success(val metadata: VideoMetadata) : FetchState
-    data class Error(val message: String) : FetchState
+    data class Error(val message: String, val needsBrowserScan: Boolean = false) : FetchState
 }
 
 data class ActiveDownloadState(
@@ -64,12 +66,19 @@ data class DownloaderUiState(
     val fetchState: FetchState = FetchState.Idle,
     val selectedFormatSelector: String? = null,
     val activeDownload: ActiveDownloadState? = null,
+    val scannerUrl: String? = null,
+    val lastReferer: String? = null,
+    val lastCookie: String? = null,
 ) {
     val selectedOption: VideoQualityOption?
         get() {
             val metadata = (fetchState as? FetchState.Success)?.metadata ?: return null
             return metadata.options.firstOrNull { it.formatSelector == selectedFormatSelector }
-                ?: metadata.options.lastOrNull { it.formatSelector.startsWith("h264_") || it.formatSelector.startsWith("ytdlp_v:") }
+                ?: metadata.options.firstOrNull {
+                    it.formatSelector.startsWith("h264_") ||
+                        it.formatSelector.startsWith("hls_") ||
+                        it.formatSelector.startsWith("web_video_")
+                }
                 ?: metadata.options.firstOrNull()
         }
 }
@@ -110,6 +119,9 @@ class MainViewModel(
                 urlInput = "",
                 fetchState = FetchState.Idle,
                 selectedFormatSelector = null,
+                scannerUrl = null,
+                lastReferer = null,
+                lastCookie = null,
             )
         }
     }
@@ -120,7 +132,34 @@ class MainViewModel(
         fetchVideo(extracted)
     }
 
-    fun fetchVideo(overrideUrl: String? = null) {
+    fun openBrowserScanner() {
+        val url = _uiState.value.urlInput.trim()
+        if (url.startsWith("http://", ignoreCase = true) || url.startsWith("https://", ignoreCase = true)) {
+            _uiState.update { it.copy(scannerUrl = url) }
+        }
+    }
+
+    fun closeBrowserScanner() {
+        _uiState.update { it.copy(scannerUrl = null) }
+    }
+
+    fun onSniffedMediaSelected(item: SniffedMediaItem) {
+        _uiState.update {
+            it.copy(
+                scannerUrl = null,
+                urlInput = item.url,
+                lastReferer = item.referer.ifBlank { null },
+                lastCookie = item.cookie.ifBlank { null },
+            )
+        }
+        fetchVideo(overrideUrl = item.url, referer = item.referer, cookie = item.cookie)
+    }
+
+    fun fetchVideo(
+        overrideUrl: String? = null,
+        referer: String? = null,
+        cookie: String? = null,
+    ) {
         val targetUrl = (overrideUrl ?: _uiState.value.urlInput).trim()
         if (targetUrl.isBlank()) {
             _uiState.update {
@@ -143,8 +182,12 @@ class MainViewModel(
                 )
             }
 
+            val effectiveReferer = referer ?: _uiState.value.lastReferer
+            val effectiveCookie = cookie ?: _uiState.value.lastCookie
             val result = youtubeDlRepository.fetchVideoMetadata(
                 rawUrl = targetUrl,
+                referer = effectiveReferer,
+                cookie = effectiveCookie,
                 onUpdatingExtractor = {
                     _uiState.update { state ->
                         if (state.fetchState is FetchState.Loading) {
@@ -168,7 +211,9 @@ class MainViewModel(
                         }
                     } else {
                         val standardOptions = metadata.options.filter {
-                            it.formatSelector.startsWith("h264_") || it.formatSelector.startsWith("ytdlp_v:")
+                            it.formatSelector.startsWith("h264_") ||
+                                it.formatSelector.startsWith("hls_") ||
+                                it.formatSelector.startsWith("web_video_")
                         }
                         val defaultSelector = (
                             standardOptions.firstOrNull { it.height == 1080 }
@@ -186,8 +231,11 @@ class MainViewModel(
                 },
                 onFailure = { error ->
                     val msg = error.message?.takeIf { it.isNotBlank() }
-                        ?: "Could not fetch video information. Check the link and connection."
-                    _uiState.update { it.copy(fetchState = FetchState.Error(msg)) }
+                        ?: "Could not fetch media info from this link."
+                    val needsScan = error is NeedsBrowserScanException
+                    _uiState.update {
+                        it.copy(fetchState = FetchState.Error(msg, needsBrowserScan = needsScan))
+                    }
                 },
             )
         }
@@ -215,10 +263,11 @@ class MainViewModel(
             DownloadWorker.KEY_IS_AV1 to option.formatSelector.startsWith("av1_"),
             DownloadWorker.KEY_IS_AUDIO_ONLY to (
                 option.formatSelector.startsWith("audio_") ||
-                    option.formatSelector.startsWith("ytdlp_audio:") ||
-                    option.formatSelector.startsWith("ytdlp:bestaudio")
+                    option.formatSelector.startsWith("web_audio_")
                 ),
             DownloadWorker.KEY_FORMAT_SELECTOR to option.formatSelector,
+            DownloadWorker.KEY_REFERER to state.lastReferer,
+            DownloadWorker.KEY_COOKIE to state.lastCookie,
             META_TITLE to metadata.title,
             META_QUALITY to option.label,
         )
