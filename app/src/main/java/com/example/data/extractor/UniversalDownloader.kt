@@ -10,6 +10,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlin.coroutines.coroutineContext
+import com.example.data.network.VeloHttpClient
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
@@ -41,7 +42,7 @@ object UniversalDownloader {
     private val CD_FILENAME_STAR = Regex("filename\\*=UTF-8''([^;]+)", RegexOption.IGNORE_CASE)
     private val CD_FILENAME = Regex("filename=\"?([^\";]+)\"?", RegexOption.IGNORE_CASE)
 
-    private val httpClient = OkHttpClient.Builder()
+    private val httpClient = VeloHttpClient.base.newBuilder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(60, TimeUnit.SECONDS)
         .followRedirects(true)

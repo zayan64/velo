@@ -72,6 +72,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -146,6 +147,19 @@ fun WatchScreen(
     var isScrubbing by remember { mutableStateOf(false) }
     var scrubPositionSec by remember { mutableFloatStateOf(0f) }
     var showUrlInput by remember { mutableStateOf(uiState.channels.isEmpty()) }
+
+    val originalBrightness = remember(activity) {
+        activity?.window?.attributes?.screenBrightness ?: -1f
+    }
+    DisposableEffect(activity) {
+        onDispose {
+            activity?.window?.let { win ->
+                val lp = win.attributes
+                lp.screenBrightness = originalBrightness
+                win.attributes = lp
+            }
+        }
+    }
 
     val t = uiState.telemetry
     val hasActiveChannel = uiState.activeChannelIndex >= 0

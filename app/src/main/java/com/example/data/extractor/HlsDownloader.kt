@@ -7,6 +7,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import com.example.data.network.VeloHttpClient
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
@@ -18,6 +19,9 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import javax.crypto.Cipher
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
+import javax.crypto.CipherInputStream
 import javax.crypto.spec.IvParameterSpec
 import javax.crypto.spec.SecretKeySpec
 
@@ -46,7 +50,7 @@ object HlsDownloader {
     private val METHOD_REGEX = Regex("""METHOD=([A-Z0-9-]+)""", RegexOption.IGNORE_CASE)
     private val IV_REGEX = Regex("""IV=0x([0-9a-fA-F]+)""")
 
-    private val httpClient = OkHttpClient.Builder()
+    private val httpClient = VeloHttpClient.base.newBuilder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(45, TimeUnit.SECONDS)
         .followRedirects(true)
@@ -252,20 +256,15 @@ object HlsDownloader {
             segments.map { seg ->
                 async(Dispatchers.IO) {
                     semaphore.withPermit {
-                        val raw = fetchBytes(seg.url, referer, cookie)
-                            ?: throw IOException("Failed to download segment ${seg.index + 1}/$totalSegments")
-                        val data = if (seg.keyUrl != null) {
-                            val keyBytes = keyCache[seg.keyUrl]
-                                ?: throw IOException("Missing AES-128 key for segment ${seg.index}")
-                            val iv = seg.keyIv ?: sequenceToIv(seg.sequenceNumber)
-                            decryptAes128(raw, keyBytes, iv)
-                        } else {
-                            raw
-                        }
                         val partFile = File(segDir, String.format(Locale.US, "seg_%06d.bin", seg.index))
-                        partFile.writeBytes(data)
+                        val keyBytes = seg.keyUrl?.let {
+                            keyCache[it] ?: throw IOException("Missing AES-128 key for segment ${seg.index}")
+                        }
+                        val iv = if (keyBytes != null) seg.keyIv ?: sequenceToIv(seg.sequenceNumber) else null
+                        val written = downloadSegmentToFile(seg.url, partFile, referer, cookie, keyBytes, iv)
+                            ?: throw IOException("Failed to download segment ${seg.index + 1}/$totalSegments")
                         val doneCount = completedCount.incrementAndGet()
-                        val bytesNow = totalBytes.addAndGet(data.size.toLong())
+                        val bytesNow = totalBytes.addAndGet(written)
                         val pct = ((doneCount.toFloat() / totalSegments.toFloat()) * 96f).coerceIn(0f, 96f)
                         onProgress(bytesNow, pct)
                     }
@@ -304,12 +303,6 @@ object HlsDownloader {
         return total.toLong().coerceAtLeast(0L)
     }
 
-    private fun decryptAes128(data: ByteArray, key: ByteArray, iv: ByteArray): ByteArray {
-        val cipher = Cipher.getInstance("AES/CBC/PKCS5Padding")
-        cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(key, "AES"), IvParameterSpec(iv))
-        return cipher.doFinal(data)
-    }
-
     private fun sequenceToIv(seq: Long): ByteArray {
         val iv = ByteArray(16)
         var v = seq
@@ -320,14 +313,14 @@ object HlsDownloader {
         return iv
     }
 
-    private fun hexToBytes(hex: String): ByteArray {
+    private fun hexToBytes(hex: String): ByteArray? = runCatching {
         val padded = hex.padStart(32, '0').takeLast(32)
         val out = ByteArray(16)
         for (i in 0 until 16) {
             out[i] = padded.substring(i * 2, i * 2 + 2).toInt(16).toByte()
         }
-        return out
-    }
+        out
+    }.getOrNull()
 
     private fun resolveUrl(baseUrl: String, relative: String): String {
         if (relative.startsWith("http://", true) || relative.startsWith("https://", true)) {
@@ -357,6 +350,57 @@ object HlsDownloader {
                 resp.body?.string()
             }
         }.getOrNull()
+    }
+
+    private suspend fun downloadSegmentToFile(
+        url: String,
+        target: File,
+        referer: String?,
+        cookie: String?,
+        keyBytes: ByteArray?,
+        iv: ByteArray?,
+    ): Long? {
+        repeat(3) { attempt ->
+            val res = runCatching {
+                val builder = Request.Builder()
+                    .url(url)
+                    .header("User-Agent", WebMediaExtractor.MOBILE_USER_AGENT)
+                if (!referer.isNullOrBlank()) builder.header("Referer", referer)
+                if (!cookie.isNullOrBlank()) builder.header("Cookie", cookie)
+                httpClient.newCall(builder.build()).execute().use { resp ->
+                    if (!resp.isSuccessful) return@use null
+                    val body = resp.body ?: return@use null
+                    val rawStream = body.byteStream()
+                    val inStream = if (keyBytes != null && iv != null) {
+                        val cipher = Cipher.getInstance("AES/CBC/PKCS5Padding")
+                        cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(keyBytes, "AES"), IvParameterSpec(iv))
+                        CipherInputStream(rawStream, cipher)
+                    } else {
+                        rawStream
+                    }
+                    var written = 0L
+                    inStream.use { input ->
+                        FileOutputStream(target).use { out ->
+                            val buf = ByteArray(64 * 1024)
+                            while (true) {
+                                val n = input.read(buf)
+                                if (n == -1) break
+                                out.write(buf, 0, n)
+                                written += n
+                            }
+                        }
+                    }
+                    written
+                }
+            }
+            res.exceptionOrNull()?.let { err ->
+                if (err is CancellationException) throw err
+            }
+            val ok = res.getOrNull()
+            if (ok != null) return ok
+            if (attempt < 2) delay(400L * (attempt + 1))
+        }
+        return null
     }
 
     private fun fetchBytes(url: String, referer: String?, cookie: String?): ByteArray? {

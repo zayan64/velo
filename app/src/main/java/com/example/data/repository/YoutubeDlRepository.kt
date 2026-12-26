@@ -7,6 +7,7 @@ import com.example.data.extractor.FormatParser
 import com.example.data.extractor.HeadlessWebSniffer
 import com.example.data.extractor.HlsDownloader
 import com.example.data.extractor.UniversalDownloader
+import com.example.data.extractor.VeloError
 import com.example.data.extractor.VideoMetadata
 import com.example.data.extractor.VideoQualityOption
 import com.yausername.youtubedl_android.YoutubeDL
@@ -211,17 +212,10 @@ class YoutubeDlRepository(private val appContext: Context) {
             }
         }
 
-        // Clean user-facing error for known unrecoverable states
-        val friendlyMessage = when {
-            errMsg.contains("drm") -> "Protected content. Velo can't download DRM-protected streams."
-            errMsg.contains("rate-limit") || errMsg.contains("429") -> "Rate-limit reached. Try again later."
-            errMsg.contains("private") || errMsg.contains("login") -> "This post requires sign-in or is private."
-            else -> ytdlpErr?.message?.takeIf { it.isNotBlank() }
-                ?: "No downloadable media found for this link."
-        }
+        val typedError = VeloError.from(ytdlpErr?.message)
         Result.failure(
-            if (isHardStop) IllegalStateException(friendlyMessage)
-            else NeedsBrowserScanException(friendlyMessage),
+            if (isHardStop || !typedError.allowBrowserScan) IllegalStateException(typedError.userMessage)
+            else NeedsBrowserScanException(typedError.userMessage),
         )
     }
 

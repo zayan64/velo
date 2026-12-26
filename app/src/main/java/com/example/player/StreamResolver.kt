@@ -3,6 +3,7 @@ package com.example.player
 import com.example.data.extractor.FormatParser
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import com.example.data.network.VeloHttpClient
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.schabi.newpipe.extractor.ServiceList
@@ -13,7 +14,7 @@ import java.util.concurrent.TimeUnit
 class StreamResolver {
     private val expireRegex = Regex("""[?&]expire=(\d+)""")
     private val groupTitleRegex = Regex("group-title=\"([^\"]*)\"")
-    private val httpClient = OkHttpClient.Builder()
+    private val httpClient = VeloHttpClient.base.newBuilder()
         .connectTimeout(12, TimeUnit.SECONDS)
         .readTimeout(20, TimeUnit.SECONDS)
         .followRedirects(true)

@@ -7,6 +7,7 @@ import android.os.SystemClock
 import android.view.Surface
 import android.view.SurfaceView
 import androidx.annotation.OptIn
+import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
@@ -71,6 +72,13 @@ class VeloPlayerEngine(context: Context) {
     val player: ExoPlayer = ExoPlayer.Builder(appContext)
         .setRenderersFactory(
             DefaultRenderersFactory(appContext).setEnableDecoderFallback(true),
+        )
+        .setAudioAttributes(
+            AudioAttributes.Builder()
+                .setUsage(C.USAGE_MEDIA)
+                .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+                .build(),
+            /* handleAudioFocus = */ true,
         )
         .setTrackSelector(trackSelector)
         .setBandwidthMeter(bandwidthMeter)
