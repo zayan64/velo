@@ -6,7 +6,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import kotlin.coroutines.coroutineContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
@@ -59,6 +61,7 @@ object UniversalDownloader {
             return@withContext null
         }
 
+        var headSucceeded = false
         val headResult = runCatching {
             val req = Request.Builder()
                 .url(url)
@@ -67,6 +70,7 @@ object UniversalDownloader {
                 .build()
             httpClient.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) return@use null
+                headSucceeded = true
                 buildInfoFromHeaders(
                     finalUrl = resp.request.url.toString(),
                     contentType = resp.header("Content-Type").orEmpty(),
@@ -78,6 +82,8 @@ object UniversalDownloader {
         }.getOrNull()
 
         if (headResult != null) return@withContext headResult
+        // Server answered HEAD with 2xx (e.g., text/html page) — don't send a redundant GET
+        if (headSucceeded) return@withContext null
 
         // Fallback probe: GET first byte (for servers that block HEAD)
         runCatching {
@@ -201,6 +207,7 @@ object UniversalDownloader {
                                         partRaf.seek(start)
                                         body.byteStream().use { input ->
                                             while (true) {
+                                                coroutineContext.ensureActive()
                                                 val read = input.read(buffer)
                                                 if (read == -1) break
                                                 partRaf.write(buffer, 0, read)
@@ -235,6 +242,7 @@ object UniversalDownloader {
             FileOutputStream(outputFile).use { out ->
                 body.byteStream().use { input ->
                     while (true) {
+                        coroutineContext.ensureActive()
                         val read = input.read(buffer)
                         if (read == -1) break
                         out.write(buffer, 0, read)

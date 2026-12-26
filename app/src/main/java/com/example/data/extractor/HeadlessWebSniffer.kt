@@ -96,7 +96,7 @@ object HeadlessWebSniffer {
         suspendCancellableCoroutine { cont ->
             val handler = Handler(Looper.getMainLooper())
             val found = linkedSetOf<String>()
-            var pageTitle = ""
+            @Volatile var pageTitle = ""
             var finished = false
             var settleScheduled = false
             var webView: WebView? = null
@@ -181,8 +181,12 @@ object HeadlessWebSniffer {
 
                             @JavascriptInterface
                             fun onTitle(t: String) {
-                                if (t.isNotBlank() && pageTitle.isBlank()) {
-                                    pageTitle = t
+                                if (t.isNotBlank()) {
+                                    handler.post {
+                                        if (!finished && pageTitle.isBlank()) {
+                                            pageTitle = t
+                                        }
+                                    }
                                 }
                             }
                         },

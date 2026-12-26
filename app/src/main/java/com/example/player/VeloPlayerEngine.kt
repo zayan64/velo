@@ -219,6 +219,20 @@ class VeloPlayerEngine(context: Context) {
         player.playWhenReady = true
     }
 
+    fun stop() {
+        player.stop()
+        player.clearMediaItems()
+        _telemetry.update {
+            it.copy(
+                sourceTitle = "",
+                isBuffering = false,
+                positionSec = 0.0,
+                durationSec = 0.0,
+                errorMessage = null,
+            )
+        }
+    }
+
     fun togglePlayPause() {
         if (player.isPlaying) {
             player.pause()

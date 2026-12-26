@@ -33,6 +33,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
@@ -80,6 +81,14 @@ class DownloadWorker(
                 statusText = applicationContext.getString(R.string.status_preparing),
             ),
         )
+        runCatching {
+            setProgressAsync(
+                workDataOf(
+                    "meta_title" to title,
+                    "meta_quality" to qualityLabel,
+                ),
+            )
+        }
 
         val app = applicationContext as VeloApp
         val processId = id.toString()
@@ -492,8 +501,10 @@ class DownloadWorker(
                 return if (activeAudioUrl == null) {
                     val ext = if (isAudioOnly) "m4a" else "mp4"
                     val outFile = File(tempDir, "$safeBaseName.$ext")
-                    downloader.downloadFile(activeVideoUrl, outFile, activeEstimatedBytes) { dl, total ->
-                        emitProgress(dl, maxOf(total, activeEstimatedBytes), STAGE_DOWNLOADING)
+                    runInterruptible(Dispatchers.IO) {
+                        downloader.downloadFile(activeVideoUrl, outFile, activeEstimatedBytes) { dl, total ->
+                            emitProgress(dl, maxOf(total, activeEstimatedBytes), STAGE_DOWNLOADING)
+                        }
                     }
                     emitProgress(0L, outFile.length(), STAGE_SAVING)
                     MediaStoreSaver.saveVideoToDownloads(
@@ -517,19 +528,23 @@ class DownloadWorker(
 
                     coroutineScope {
                         val vJob = async(Dispatchers.IO) {
-                            downloader.downloadFile(activeVideoUrl, videoFile, activeVideoBytes) { dl, total ->
-                                videoDl.set(dl)
-                                if (total > 0L) videoTotal.set(total)
-                                val grandTotal = maxOf(combinedExpected, videoTotal.get() + audioTotal.get())
-                                emitProgress(dl + audioDl.get(), grandTotal, STAGE_DOWNLOADING)
+                            runInterruptible(Dispatchers.IO) {
+                                downloader.downloadFile(activeVideoUrl, videoFile, activeVideoBytes) { dl, total ->
+                                    videoDl.set(dl)
+                                    if (total > 0L) videoTotal.set(total)
+                                    val grandTotal = maxOf(combinedExpected, videoTotal.get() + audioTotal.get())
+                                    emitProgress(dl + audioDl.get(), grandTotal, STAGE_DOWNLOADING)
+                                }
                             }
                         }
                         val aJob = async(Dispatchers.IO) {
-                            downloader.downloadFile(activeAudioUrl!!, audioFile, activeAudioBytes) { dl, total ->
-                                audioDl.set(dl)
-                                if (total > 0L) audioTotal.set(total)
-                                val grandTotal = maxOf(combinedExpected, videoTotal.get() + audioTotal.get())
-                                emitProgress(videoDl.get() + dl, grandTotal, STAGE_DOWNLOADING)
+                            runInterruptible(Dispatchers.IO) {
+                                downloader.downloadFile(activeAudioUrl!!, audioFile, activeAudioBytes) { dl, total ->
+                                    audioDl.set(dl)
+                                    if (total > 0L) audioTotal.set(total)
+                                    val grandTotal = maxOf(combinedExpected, videoTotal.get() + audioTotal.get())
+                                    emitProgress(videoDl.get() + dl, grandTotal, STAGE_DOWNLOADING)
+                                }
                             }
                         }
                         vJob.await()
@@ -614,6 +629,7 @@ class DownloadWorker(
             )
         } catch (cancelled: CancellationException) {
             Log.i(TAG, "Download cancelled: $processId")
+            runCatching { YoutubeDL.getInstance().destroyProcessById(processId) }
             throw cancelled
         } catch (e: Exception) {
             Log.e(TAG, "Download failed", e)

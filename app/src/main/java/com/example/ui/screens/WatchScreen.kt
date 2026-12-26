@@ -206,7 +206,7 @@ fun WatchScreen(
         Box(
             modifier = boxMod
                 .background(Color.Black)
-                .pointerInput(Unit) {
+                .pointerInput(t.isLive, t.durationSec) {
                     detectTapGestures(
                         onTap = {
                             controlsVisible = !controlsVisible

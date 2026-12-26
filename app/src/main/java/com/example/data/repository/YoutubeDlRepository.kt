@@ -91,7 +91,8 @@ class YoutubeDlRepository(private val appContext: Context) {
             }
         }
 
-        val directInfo = UniversalDownloader.probeDirectFile(url)
+        val knownNewPipe = detectNewPipeService(url)
+        val directInfo = if (knownNewPipe == null) UniversalDownloader.probeDirectFile(url) else null
         if (directInfo != null) {
             if (directInfo.mimeType.contains("mpegurl", ignoreCase = true) ||
                 HlsDownloader.looksLikeHlsUrl(directInfo.url)
@@ -127,7 +128,7 @@ class YoutubeDlRepository(private val appContext: Context) {
         }
 
         // Tier 2: Fast pure-Kotlin NewPipeExtractor (YT original audio, SoundCloud, Bandcamp, MediaCCC)
-        val newPipeService = detectNewPipeService(url)
+        val newPipeService = knownNewPipe
         if (newPipeService != null) {
             val npResult = runCatching {
                 val streamInfo = StreamInfo.getInfo(newPipeService, url)

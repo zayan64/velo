@@ -218,9 +218,18 @@ class WatchViewModel(application: Application) : AndroidViewModel(application) {
             else -> state.activeChannelIndex
         }
         _uiState.update { it.copy(channels = updated, activeChannelIndex = nextActive) }
+        when {
+            updated.isEmpty() -> {
+                playJob?.cancel()
+                engine.stop()
+            }
+            idx == state.activeChannelIndex -> playChannel(nextActive)
+        }
     }
 
     fun clearQueue() {
+        playJob?.cancel()
+        engine.stop()
         _uiState.update { it.copy(channels = emptyList(), activeChannelIndex = -1, channelFilter = "") }
     }
 
