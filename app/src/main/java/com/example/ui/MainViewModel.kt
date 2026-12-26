@@ -208,7 +208,8 @@ class MainViewModel(
             DownloadWorker.KEY_AUDIO_BYTES to option.audioBytes,
             DownloadWorker.KEY_ESTIMATED_SIZE_BYTES to option.estimatedSizeBytes,
             DownloadWorker.KEY_IS_AV1 to option.formatSelector.startsWith("av1_"),
-            DownloadWorker.KEY_IS_AUDIO_ONLY to option.formatSelector.startsWith("audio_"),
+            DownloadWorker.KEY_IS_AUDIO_ONLY to (option.formatSelector.startsWith("audio_") || option.formatSelector.startsWith("ytdlp:bestaudio")),
+            DownloadWorker.KEY_FORMAT_SELECTOR to option.formatSelector,
             META_TITLE to metadata.title,
             META_QUALITY to option.label,
         )

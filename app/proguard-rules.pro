@@ -30,3 +30,7 @@
 
 # Media3 muxer
 -dontwarn androidx.media3.**
+
+# youtubedl-android (yt-dlp + ffmpeg + aria2c)
+-keep class com.yausername.** { *; }
+-dontwarn com.yausername.**

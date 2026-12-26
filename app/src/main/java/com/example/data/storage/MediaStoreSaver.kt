@@ -117,6 +117,35 @@ object MediaStoreSaver {
         }
     }
 
+    fun saveAnyFileToDownloads(
+        context: Context,
+        sourceFile: File,
+        desiredFileName: String,
+        mimeType: String,
+        onProgress: (copiedBytes: Long, totalBytes: Long) -> Unit = { _, _ -> },
+    ): SavedMediaResult {
+        if (!sourceFile.exists() || sourceFile.length() <= 0L) {
+            throw IOException("Downloaded file is missing or empty")
+        }
+        val cleanName = desiredFileName.trim().ifBlank { sourceFile.name }.let { name ->
+            val dot = name.lastIndexOf('.')
+            if (dot in 1 until name.lastIndex) {
+                val base = sanitizeFilename(name.substring(0, dot))
+                val ext = name.substring(dot + 1).replace(Regex("[^a-zA-Z0-9]"), "").lowercase()
+                if (ext.isNotBlank()) "$base.$ext" else base
+            } else {
+                sanitizeFilename(name)
+            }
+        }
+        val safeMime = mimeType.trim().ifBlank { "application/octet-stream" }
+        val fileSize = sourceFile.length()
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            saveViaMediaStoreQPlus(context, sourceFile, cleanName, safeMime, fileSize, onProgress)
+        } else {
+            saveViaLegacyDownloads(context, sourceFile, cleanName, safeMime, fileSize, onProgress)
+        }
+    }
+
     private fun saveViaMediaStoreQPlus(
         context: Context,
         sourceFile: File,

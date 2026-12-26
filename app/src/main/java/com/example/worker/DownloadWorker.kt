@@ -17,7 +17,11 @@ import androidx.work.workDataOf
 import com.example.MainActivity
 import com.example.R
 import com.example.VeloApp
+import android.webkit.MimeTypeMap
 import com.example.data.extractor.NewPipeDownloader
+import com.example.data.extractor.UniversalDownloader
+import com.yausername.youtubedl_android.YoutubeDL
+import com.yausername.youtubedl_android.YoutubeDLRequest
 import com.example.data.repository.YoutubeDlRepository
 import com.example.data.local.DownloadHistoryEntity
 import com.example.data.local.DownloadStatus
@@ -56,6 +60,7 @@ class DownloadWorker(
         val estimatedSizeBytes = inputData.getLong(KEY_ESTIMATED_SIZE_BYTES, 0L)
         val isAv1 = inputData.getBoolean(KEY_IS_AV1, false)
         val isAudioOnly = inputData.getBoolean(KEY_IS_AUDIO_ONLY, false)
+        val formatSelector = inputData.getString(KEY_FORMAT_SELECTOR).orEmpty()
 
         if (videoUrl.isBlank() || streamVideoUrl.isBlank()) {
             return@withContext Result.failure(
@@ -80,6 +85,177 @@ class DownloadWorker(
         val downloader = NewPipeDownloader.instance
 
         try {
+            if (formatSelector == "direct_file") {
+                val directInfo = UniversalDownloader.probeDirectFile(streamVideoUrl)
+                val targetName = directInfo?.fileName ?: title
+                val mimeType = directInfo?.mimeType ?: "application/octet-stream"
+                val expectedSize = directInfo?.contentLength ?: estimatedSizeBytes
+                val supportsRanges = directInfo?.supportsRanges ?: false
+                val tempOut = File(tempDir, MediaStoreSaver.sanitizeFilename(targetName))
+
+                var lastDirectEmit = 0L
+                val downloadedFile = UniversalDownloader.downloadDirectFileParallel(
+                    url = directInfo?.url ?: streamVideoUrl,
+                    outputFile = tempOut,
+                    expectedSize = expectedSize,
+                    supportsRanges = supportsRanges,
+                    connections = 6,
+                ) { done, total ->
+                    val now = System.currentTimeMillis()
+                    if (now - lastDirectEmit >= 200L || (total > 0L && done >= total)) {
+                        lastDirectEmit = now
+                        val pct = if (total > 0L) ((done.toDouble() / total.toDouble()) * 100.0).toFloat().coerceIn(0f, 100f) else 0f
+                        DownloadProgressBus.update(
+                            LiveDownloadProgress(
+                                workId = processId,
+                                progressPercent = pct,
+                                downloadedMb = bytesToMb(done),
+                                totalMb = bytesToMb(total),
+                                speed = if (supportsRanges) "6x parallel" else "",
+                                stage = STAGE_DOWNLOADING,
+                            ),
+                        )
+                        if (now - lastNotificationUpdateMs >= 450L) {
+                            lastNotificationUpdateMs = now
+                            notificationManager.notify(
+                                notificationId,
+                                createForegroundInfo(
+                                    title = targetName,
+                                    percent = pct.toInt(),
+                                    indeterminate = total <= 0L,
+                                    statusText = buildNotificationProgressText(pct.toInt(), bytesToMb(done), bytesToMb(total), if (supportsRanges) "6x" else ""),
+                                ).notification,
+                            )
+                        }
+                    }
+                }
+
+                val saved = MediaStoreSaver.saveAnyFileToDownloads(
+                    context = applicationContext,
+                    sourceFile = downloadedFile,
+                    desiredFileName = targetName,
+                    mimeType = mimeType,
+                )
+
+                app.historyRepository.insert(
+                    DownloadHistoryEntity(
+                        videoUrl = videoUrl,
+                        title = targetName,
+                        thumbnailUrl = thumbnailUrl,
+                        qualityLabel = qualityLabel,
+                        fileSizeBytes = saved.fileSizeBytes,
+                        filePath = saved.displayPath,
+                        contentUri = saved.contentUri,
+                        status = DownloadStatus.COMPLETED,
+                        errorMessage = null,
+                    ),
+                )
+                DownloadProgressBus.clear(processId)
+                showCompletionNotification(targetName, success = true, message = saved.displayPath)
+                return@withContext Result.success(
+                    workDataOf(
+                        KEY_RESULT_FILE_PATH to saved.displayPath,
+                        KEY_RESULT_CONTENT_URI to saved.contentUri,
+                        KEY_RESULT_FILE_SIZE to saved.fileSizeBytes,
+                    ),
+                )
+            }
+
+            if (formatSelector.startsWith("ytdlp:")) {
+                val ytdlpSelector = formatSelector.removePrefix("ytdlp:").ifBlank { "best" }
+                if (!app.ensureYoutubeDlInitialized()) {
+                    throw IllegalStateException("yt-dlp engine failed to initialize")
+                }
+
+                val outTemplate = File(tempDir, "${safeBaseName}_%(title).60s.%(ext)s").absolutePath
+                val request = YoutubeDLRequest(videoUrl).apply {
+                    addOption("-f", ytdlpSelector)
+                    addOption("--no-playlist")
+                    addOption("--no-mtime")
+                    addOption("--newline")
+                    addOption("-o", outTemplate)
+                    if (!isAudioOnly) {
+                        addOption("--merge-output-format", "mp4")
+                    }
+                    if (app.isAria2cReady) {
+                        addOption("--downloader", "libaria2c.so")
+                        addOption("--downloader-args", "aria2c:-x 8 -s 8 -k 1M")
+                    }
+                }
+
+                var lastYtEmit = 0L
+                YoutubeDL.getInstance().execute(request, processId) { progress, etaInSeconds, line ->
+                    val now = System.currentTimeMillis()
+                    if (now - lastYtEmit >= 250L || progress >= 99.9f) {
+                        lastYtEmit = now
+                        val pct = progress.coerceIn(0f, 100f)
+                        val etaText = if (etaInSeconds > 0L) " • ${etaInSeconds}s left" else ""
+                        val speedLabel = if (app.isAria2cReady) "aria2 8x$etaText" else etaText.trimStart(' ', '•')
+                        DownloadProgressBus.update(
+                            LiveDownloadProgress(
+                                workId = processId,
+                                progressPercent = pct,
+                                downloadedMb = 0f,
+                                totalMb = 0f,
+                                speed = speedLabel,
+                                stage = if (pct >= 99.9f) STAGE_MERGING else STAGE_DOWNLOADING,
+                            ),
+                        )
+                        if (now - lastNotificationUpdateMs >= 500L) {
+                            lastNotificationUpdateMs = now
+                            notificationManager.notify(
+                                notificationId,
+                                createForegroundInfo(
+                                    title = title,
+                                    percent = pct.toInt(),
+                                    indeterminate = pct <= 0f,
+                                    statusText = "${pct.toInt()}% • ${speedLabel.ifBlank { line.take(28) }}",
+                                ).notification,
+                            )
+                        }
+                    }
+                }
+
+                val produced = tempDir.listFiles()
+                    ?.filter { it.isFile && !it.name.endsWith(".part") && !it.name.endsWith(".ytdl") && !it.name.endsWith(".aria2") && it.length() > 0L }
+                    ?.maxByOrNull { it.length() }
+                    ?: throw IllegalStateException("yt-dlp completed but no output file was created")
+
+                val ext = produced.extension.lowercase(Locale.US).ifBlank { if (isAudioOnly) "m4a" else "mp4" }
+                val mimeType = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
+                    ?: if (isAudioOnly) "audio/mp4" else "video/mp4"
+                val finalName = "${safeBaseName}_${qualityLabel}.$ext"
+
+                val saved = MediaStoreSaver.saveAnyFileToDownloads(
+                    context = applicationContext,
+                    sourceFile = produced,
+                    desiredFileName = finalName,
+                    mimeType = mimeType,
+                )
+
+                app.historyRepository.insert(
+                    DownloadHistoryEntity(
+                        videoUrl = videoUrl,
+                        title = title,
+                        thumbnailUrl = thumbnailUrl,
+                        qualityLabel = qualityLabel,
+                        fileSizeBytes = saved.fileSizeBytes,
+                        filePath = saved.displayPath,
+                        contentUri = saved.contentUri,
+                        status = DownloadStatus.COMPLETED,
+                        errorMessage = null,
+                    ),
+                )
+                DownloadProgressBus.clear(processId)
+                showCompletionNotification(title, success = true, message = saved.displayPath)
+                return@withContext Result.success(
+                    workDataOf(
+                        KEY_RESULT_FILE_PATH to saved.displayPath,
+                        KEY_RESULT_CONTENT_URI to saved.contentUri,
+                        KEY_RESULT_FILE_SIZE to saved.fileSizeBytes,
+                    ),
+                )
+            }
             val progressLock = Any()
             var windowStartMs = System.currentTimeMillis()
             var windowStartBytes = 0L
@@ -517,6 +693,7 @@ class DownloadWorker(
         const val KEY_ERROR_MESSAGE = "error_message"
         const val KEY_IS_AV1 = "is_av1"
         const val KEY_IS_AUDIO_ONLY = "is_audio_only"
+        const val KEY_FORMAT_SELECTOR = "format_selector"
 
         const val STAGE_PREPARING = "PREPARING"
         const val STAGE_DOWNLOADING = "DOWNLOADING"
