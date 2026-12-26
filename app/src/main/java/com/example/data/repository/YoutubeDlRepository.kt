@@ -150,8 +150,21 @@ class YoutubeDlRepository(private val appContext: Context) {
         val isHardStop = errMsg.contains("drm") || errMsg.contains("protected") ||
             errMsg.contains("private") || errMsg.contains("login") || errMsg.contains("members-only")
 
-        // Tier 4: Automatic background headless WebView sniffer ONLY when yt-dlp reports unsupported URL
-        if (!isHardStop && (errMsg.contains("unsupported url") || errMsg.contains("no video formats"))) {
+        // Tier 4: Automatic background headless WebView sniffer when yt-dlp can't extract
+        // or Python hits DNS/network errors that Android WebView's stack can resolve.
+        val shouldSniff = !isHardStop && (
+            errMsg.contains("unsupported url") ||
+                errMsg.contains("no video formats") ||
+                errMsg.contains("unable to download webpage") ||
+                errMsg.contains("failed to resolve") ||
+                errMsg.contains("no address associated with hostname") ||
+                errMsg.contains("errno 7") ||
+                errMsg.contains("unknown host") ||
+                errMsg.contains("transporterror") ||
+                errMsg.contains("connection") ||
+                errMsg.contains("timed out")
+            )
+        if (shouldSniff) {
             val sniffed = HeadlessWebSniffer.sniff(appContext, url, timeoutMs = 12_000L)
             if (sniffed != null && sniffed.mediaUrls.isNotEmpty()) {
                 val primary = sniffed.mediaUrls.first()
@@ -263,12 +276,19 @@ class YoutubeDlRepository(private val appContext: Context) {
             )
         } catch (e: Exception) {
             val msg = e.message.orEmpty().lowercase(Locale.US)
+            val isNetworkError = msg.contains("failed to resolve") ||
+                msg.contains("no address associated with hostname") ||
+                msg.contains("errno 7") ||
+                msg.contains("unknown host") ||
+                msg.contains("transporterror") ||
+                msg.contains("unable to download webpage") ||
+                msg.contains("timed out")
             val shouldUpdate = allowAutoUpdate &&
+                !isNetworkError &&
                 !msg.contains("drm") &&
                 !msg.contains("private") &&
                 !msg.contains("login") &&
-                !msg.contains("unsupported url") &&
-                !msg.contains("unknown host")
+                !msg.contains("unsupported url")
             if (shouldUpdate) {
                 onUpdatingExtractor()
                 val updated = ExtractorUpdater.updateIfCooldownElapsed(appContext)
