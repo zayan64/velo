@@ -96,7 +96,7 @@ object HeadlessWebSniffer {
         suspendCancellableCoroutine { cont ->
             val handler = Handler(Looper.getMainLooper())
             val found = linkedSetOf<String>()
-            @Volatile var pageTitle = ""
+            var pageTitle = ""
             var finished = false
             var settleScheduled = false
             var webView: WebView? = null
