@@ -37,6 +37,8 @@ import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.HighQuality
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.AudioFile
+import androidx.compose.material.icons.rounded.InsertDriveFile
 import androidx.compose.material.icons.rounded.VideoFile
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -314,6 +316,32 @@ private fun VideoDetailsAndQualitySection(
     onSelectQuality: (String) -> Unit,
     onDownloadClick: () -> Unit,
 ) {
+    val standardOptions = metadata.options.filter {
+        it.formatSelector.startsWith("h264_") || it.formatSelector.startsWith("ytdlp_v:")
+    }.sortedByDescending { it.height }
+    val compactOptions = metadata.options.filter {
+        it.formatSelector.startsWith("av1_") || it.formatSelector.startsWith("ytdlp_c:")
+    }.sortedByDescending { it.height }
+    val audioOptions = metadata.options.filter {
+        it.formatSelector.startsWith("audio_") ||
+            it.formatSelector.startsWith("ytdlp_audio:") ||
+            it.formatSelector.startsWith("ytdlp:bestaudio")
+    }
+    val fileOptions = metadata.options.filter { it.formatSelector == "direct_file" }
+    val isDirectFile = fileOptions.isNotEmpty()
+    val isYtDlp = metadata.options.any { it.formatSelector.startsWith("ytdlp") }
+
+    val sourceBadge = when {
+        isDirectFile -> if (metadata.uploader.contains("Parallel", ignoreCase = true)) "DIRECT • 6×" else "DIRECT FILE"
+        isYtDlp -> "YT-DLP • 8×"
+        else -> "FAST"
+    }
+    val badgeColor = when {
+        isDirectFile -> MaterialTheme.colorScheme.secondary
+        isYtDlp -> MaterialTheme.colorScheme.primary
+        else -> MaterialTheme.colorScheme.secondary
+    }
+
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
         Card(
             shape = MaterialTheme.shapes.large,
@@ -323,32 +351,104 @@ private fun VideoDetailsAndQualitySection(
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
         ) {
             Column {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .aspectRatio(16f / 9f)
-                        .background(MaterialTheme.colorScheme.surfaceVariant),
-                ) {
-                    AsyncImage(
-                        model = metadata.thumbnailUrl,
-                        contentDescription = stringResource(R.string.cd_thumbnail),
-                        modifier = Modifier.fillMaxSize(),
-                        contentScale = ContentScale.Crop,
-                    )
+                if (metadata.thumbnailUrl.isNotBlank()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .aspectRatio(16f / 9f)
+                            .background(MaterialTheme.colorScheme.surfaceVariant),
+                    ) {
+                        AsyncImage(
+                            model = metadata.thumbnailUrl,
+                            contentDescription = stringResource(R.string.cd_thumbnail),
+                            modifier = Modifier.fillMaxSize(),
+                            contentScale = ContentScale.Crop,
+                        )
 
-                    if (metadata.durationSeconds > 0L) {
                         Surface(
                             modifier = Modifier
-                                .align(Alignment.BottomEnd)
+                                .align(Alignment.TopStart)
                                 .padding(10.dp),
                             shape = RoundedCornerShape(8.dp),
-                            color = Color.Black.copy(alpha = 0.78f),
+                            color = Color.Black.copy(alpha = 0.72f),
+                            border = BorderStroke(1.dp, badgeColor.copy(alpha = 0.65f)),
                         ) {
                             Text(
-                                text = formatDuration(metadata.durationSeconds),
-                                style = MaterialTheme.typography.labelMedium,
-                                color = Color.White,
+                                text = sourceBadge,
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                color = badgeColor,
                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                            )
+                        }
+
+                        if (metadata.durationSeconds > 0L) {
+                            Surface(
+                                modifier = Modifier
+                                    .align(Alignment.BottomEnd)
+                                    .padding(10.dp),
+                                shape = RoundedCornerShape(8.dp),
+                                color = Color.Black.copy(alpha = 0.78f),
+                            ) {
+                                Text(
+                                    text = formatDuration(metadata.durationSeconds),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = Color.White,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    val firstOpt = metadata.options.firstOrNull()
+                    val isAudioHeader = audioOptions.size == metadata.options.size
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f))
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = badgeColor.copy(alpha = 0.16f),
+                            modifier = Modifier.size(44.dp),
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = when {
+                                        isAudioHeader -> Icons.Rounded.AudioFile
+                                        isDirectFile -> Icons.Rounded.InsertDriveFile
+                                        else -> Icons.Rounded.VideoFile
+                                    },
+                                    contentDescription = null,
+                                    tint = badgeColor,
+                                    modifier = Modifier.size(24.dp),
+                                )
+                            }
+                        }
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Text(
+                                text = sourceBadge,
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                color = badgeColor,
+                            )
+                            Text(
+                                text = firstOpt?.codecSummary?.ifBlank { firstOpt.label } ?: "Media",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        if (firstOpt != null && firstOpt.estimatedSizeBytes > 0L) {
+                            Text(
+                                text = firstOpt.formattedSize,
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                color = MaterialTheme.colorScheme.onSurface,
                             )
                         }
                     }
@@ -384,70 +484,44 @@ private fun VideoDetailsAndQualitySection(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Icon(
-                    imageVector = Icons.Rounded.HighQuality,
+                    imageVector = if (isDirectFile) Icons.Rounded.InsertDriveFile else Icons.Rounded.HighQuality,
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.size(18.dp),
                 )
                 Text(
-                    text = stringResource(R.string.select_quality),
+                    text = if (isDirectFile) "File Ready" else stringResource(R.string.select_quality),
                     style = MaterialTheme.typography.titleSmall,
                     color = MaterialTheme.colorScheme.onBackground,
                 )
             }
 
-            val h264Options = metadata.options.filter { it.formatSelector.startsWith("h264_") }
-            val av1Options = metadata.options.filter { it.formatSelector.startsWith("av1_") }
-            val audioOptions = metadata.options.filter { it.formatSelector.startsWith("audio_") }
-
-            if (h264Options.isNotEmpty()) {
-                if (av1Options.isNotEmpty()) {
+            if (standardOptions.isNotEmpty()) {
+                if (compactOptions.isNotEmpty() || audioOptions.isNotEmpty()) {
                     Text(
-                        text = "Standard (H.264)",
+                        text = if (isYtDlp) "Video • Standard" else "Standard (H.264)",
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    h264Options.forEach { option ->
-                        val isSelected = selectedOption?.formatSelector == option.formatSelector
-                        QualityOptionCard(
-                            option = option,
-                            selected = isSelected,
-                            onClick = { onSelectQuality(option.formatSelector) },
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("quality_chip_${option.formatSelector}"),
-                        )
-                    }
-                }
+                QualityOptionsGrid(
+                    options = standardOptions,
+                    selectedOption = selectedOption,
+                    onSelectQuality = onSelectQuality,
+                )
             }
 
-            if (av1Options.isNotEmpty()) {
+            if (compactOptions.isNotEmpty()) {
                 Text(
-                    text = "Compact (AV1 • Smaller size)",
+                    text = if (isYtDlp) "Compact (AV1 / VP9 • Smaller size)" else "Compact (AV1 • Smaller size)",
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.primary,
                 )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    av1Options.forEach { option ->
-                        val isSelected = selectedOption?.formatSelector == option.formatSelector
-                        QualityOptionCard(
-                            option = option,
-                            selected = isSelected,
-                            onClick = { onSelectQuality(option.formatSelector) },
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("quality_chip_${option.formatSelector}"),
-                        )
-                    }
-                }
+                QualityOptionsGrid(
+                    options = compactOptions,
+                    selectedOption = selectedOption,
+                    onSelectQuality = onSelectQuality,
+                )
             }
 
             if (audioOptions.isNotEmpty()) {
@@ -456,21 +530,24 @@ private fun VideoDetailsAndQualitySection(
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    audioOptions.forEach { option ->
-                        val isSelected = selectedOption?.formatSelector == option.formatSelector
-                        QualityOptionCard(
-                            option = option,
-                            selected = isSelected,
-                            onClick = { onSelectQuality(option.formatSelector) },
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("quality_chip_${option.formatSelector}"),
-                        )
-                    }
+                QualityOptionsGrid(
+                    options = audioOptions,
+                    selectedOption = selectedOption,
+                    onSelectQuality = onSelectQuality,
+                )
+            }
+
+            if (fileOptions.isNotEmpty()) {
+                fileOptions.forEach { option ->
+                    val isSelected = selectedOption?.formatSelector == option.formatSelector
+                    DirectFileOptionCard(
+                        option = option,
+                        selected = isSelected,
+                        onClick = { onSelectQuality(option.formatSelector) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("quality_chip_${option.formatSelector}"),
+                    )
                 }
             }
         }
@@ -493,18 +570,126 @@ private fun VideoDetailsAndQualitySection(
             Spacer(modifier = Modifier.width(10.dp))
             Text(
                 text = if (selectedOption != null) {
-                    val codecTag = when {
-                        selectedOption.formatSelector.startsWith("audio_") -> "M4A"
-                        selectedOption.formatSelector.startsWith("av1_") -> "AV1"
-                        else -> "H.264"
+                    val sizePart = if (selectedOption.estimatedSizeBytes > 0L) " (${selectedOption.formattedSize})" else ""
+                    val tag = when {
+                        selectedOption.formatSelector == "direct_file" -> selectedOption.label
+                        selectedOption.formatSelector.startsWith("audio_") -> "${selectedOption.label} M4A"
+                        selectedOption.formatSelector.startsWith("ytdlp_audio:") -> {
+                            val ext = selectedOption.codecSummary.substringBefore(" •").trim().ifBlank { "Audio" }
+                            "${selectedOption.label} $ext"
+                        }
+                        selectedOption.formatSelector.startsWith("av1_") -> "${selectedOption.label} AV1"
+                        selectedOption.formatSelector.startsWith("h264_") -> "${selectedOption.label} H.264"
+                        else -> {
+                            val codecShort = selectedOption.codecSummary.substringBefore(" ").trim()
+                            if (codecShort.isNotBlank()) "${selectedOption.label} $codecShort" else selectedOption.label
+                        }
                     }
-                    "${stringResource(R.string.action_download)} • ${selectedOption.label} $codecTag (${selectedOption.formattedSize})"
+                    "${stringResource(R.string.action_download)} • $tag$sizePart"
                 } else {
                     stringResource(R.string.action_download)
                 },
                 style = MaterialTheme.typography.labelLarge,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
+private fun QualityOptionsGrid(
+    options: List<VideoQualityOption>,
+    selectedOption: VideoQualityOption?,
+    onSelectQuality: (String) -> Unit,
+) {
+    val rows = options.chunked(3)
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        rows.forEach { rowItems ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                rowItems.forEach { option ->
+                    val isSelected = selectedOption?.formatSelector == option.formatSelector
+                    QualityOptionCard(
+                        option = option,
+                        selected = isSelected,
+                        onClick = { onSelectQuality(option.formatSelector) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("quality_chip_${option.formatSelector}"),
+                    )
+                }
+                val emptySlots = 3 - rowItems.size
+                repeat(emptySlots) {
+                    Spacer(modifier = Modifier.weight(1f))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DirectFileOptionCard(
+    option: VideoQualityOption,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val containerColor = if (selected) {
+        MaterialTheme.colorScheme.secondaryContainer
+    } else {
+        MaterialTheme.colorScheme.surface
+    }
+    val borderColor = if (selected) {
+        MaterialTheme.colorScheme.secondary
+    } else {
+        MaterialTheme.colorScheme.outline
+    }
+
+    Surface(
+        onClick = onClick,
+        modifier = modifier.minimumInteractiveComponentSize(),
+        shape = MaterialTheme.shapes.medium,
+        color = containerColor,
+        border = BorderStroke(if (selected) 1.5.dp else 1.dp, borderColor),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.weight(1f),
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = MaterialTheme.colorScheme.secondary.copy(alpha = 0.16f),
+                ) {
+                    Text(
+                        text = option.label,
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.secondary,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                    )
+                }
+                Text(
+                    text = option.codecSummary,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Text(
+                text = if (option.estimatedSizeBytes > 0L) option.formattedSize else "Unknown size",
+                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                color = MaterialTheme.colorScheme.onSurface,
             )
         }
     }
@@ -536,9 +721,9 @@ private fun QualityOptionCard(
         border = BorderStroke(if (selected) 1.5.dp else 1.dp, borderColor),
     ) {
         Column(
-            modifier = Modifier.padding(horizontal = 6.dp, vertical = 10.dp),
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(4.dp),
+            verticalArrangement = Arrangement.spacedBy(3.dp),
         ) {
             Text(
                 text = option.label,
@@ -548,9 +733,10 @@ private fun QualityOptionCard(
                 } else {
                     MaterialTheme.colorScheme.onSurface
                 },
+                maxLines = 1,
             )
             Text(
-                text = option.formattedSize,
+                text = if (option.estimatedSizeBytes > 0L) option.formattedSize else "Auto size",
                 style = MaterialTheme.typography.labelMedium,
                 color = if (selected) {
                     MaterialTheme.colorScheme.primary
@@ -564,6 +750,7 @@ private fun QualityOptionCard(
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
         }
     }
@@ -820,7 +1007,7 @@ private fun FetchingCard(isUpdatingExtractor: Boolean) {
                     style = MaterialTheme.typography.titleSmall,
                 )
                 Text(
-                    text = "Resolving 360p–1080p MP4 & M4A streams",
+                    text = "Checking video, audio & file formats…",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

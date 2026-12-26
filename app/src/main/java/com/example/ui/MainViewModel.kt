@@ -69,8 +69,8 @@ data class DownloaderUiState(
         get() {
             val metadata = (fetchState as? FetchState.Success)?.metadata ?: return null
             return metadata.options.firstOrNull { it.formatSelector == selectedFormatSelector }
-                ?: metadata.options.lastOrNull { it.formatSelector.startsWith("h264_") }
-                ?: metadata.options.lastOrNull()
+                ?: metadata.options.lastOrNull { it.formatSelector.startsWith("h264_") || it.formatSelector.startsWith("ytdlp_v:") }
+                ?: metadata.options.firstOrNull()
         }
 }
 
@@ -167,10 +167,15 @@ class MainViewModel(
                             )
                         }
                     } else {
-                        val defaultSelector = metadata.options
-                            .filter { it.formatSelector.startsWith("h264_") }
-                            .maxByOrNull { it.height }?.formatSelector
-                            ?: metadata.options.maxByOrNull { it.height }?.formatSelector
+                        val standardOptions = metadata.options.filter {
+                            it.formatSelector.startsWith("h264_") || it.formatSelector.startsWith("ytdlp_v:")
+                        }
+                        val defaultSelector = (
+                            standardOptions.firstOrNull { it.height == 1080 }
+                                ?: standardOptions.maxByOrNull { it.height }
+                                ?: metadata.options.maxByOrNull { it.height }
+                                ?: metadata.options.firstOrNull()
+                            )?.formatSelector
                         _uiState.update {
                             it.copy(
                                 fetchState = FetchState.Success(metadata),
@@ -208,7 +213,11 @@ class MainViewModel(
             DownloadWorker.KEY_AUDIO_BYTES to option.audioBytes,
             DownloadWorker.KEY_ESTIMATED_SIZE_BYTES to option.estimatedSizeBytes,
             DownloadWorker.KEY_IS_AV1 to option.formatSelector.startsWith("av1_"),
-            DownloadWorker.KEY_IS_AUDIO_ONLY to (option.formatSelector.startsWith("audio_") || option.formatSelector.startsWith("ytdlp:bestaudio")),
+            DownloadWorker.KEY_IS_AUDIO_ONLY to (
+                option.formatSelector.startsWith("audio_") ||
+                    option.formatSelector.startsWith("ytdlp_audio:") ||
+                    option.formatSelector.startsWith("ytdlp:bestaudio")
+                ),
             DownloadWorker.KEY_FORMAT_SELECTOR to option.formatSelector,
             META_TITLE to metadata.title,
             META_QUALITY to option.label,

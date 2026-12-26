@@ -161,8 +161,12 @@ class DownloadWorker(
                 )
             }
 
-            if (formatSelector.startsWith("ytdlp:")) {
-                val ytdlpSelector = formatSelector.removePrefix("ytdlp:").ifBlank { "best" }
+            if (formatSelector.startsWith("ytdlp:") ||
+                formatSelector.startsWith("ytdlp_v:") ||
+                formatSelector.startsWith("ytdlp_c:") ||
+                formatSelector.startsWith("ytdlp_audio:")
+            ) {
+                val ytdlpSelector = formatSelector.substringAfter(':').ifBlank { "best" }
                 if (!app.ensureYoutubeDlInitialized()) {
                     throw IllegalStateException("yt-dlp engine failed to initialize")
                 }
