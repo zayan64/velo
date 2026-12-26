@@ -31,3 +31,9 @@
 # Media3 muxer
 -dontwarn androidx.media3.**
 
+# youtubedl-android (library only — no ffmpeg, no aria2c) + Apache Compress
+-keep class com.yausername.** { *; }
+-dontwarn com.yausername.**
+-keep class org.apache.commons.compress.archivers.zip.** { *; }
+-keep class org.mozilla.classfile.ClassFileWriter
+-dontwarn org.mozilla.javascript.tools.**

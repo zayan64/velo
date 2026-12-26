@@ -334,30 +334,35 @@ private fun VideoDetailsAndQualitySection(
 ) {
     val standardOptions = metadata.options.filter {
         it.formatSelector.startsWith("h264_") ||
+            it.formatSelector.startsWith("ytdlp_v:") ||
             it.formatSelector.startsWith("hls_") ||
             it.formatSelector.startsWith("web_video_")
     }.sortedByDescending { it.height }
     val compactOptions = metadata.options.filter {
-        it.formatSelector.startsWith("av1_")
+        it.formatSelector.startsWith("av1_") || it.formatSelector.startsWith("ytdlp_c:")
     }.sortedByDescending { it.height }
     val audioOptions = metadata.options.filter {
         it.formatSelector.startsWith("audio_") ||
+            it.formatSelector.startsWith("ytdlp_audio:") ||
             it.formatSelector.startsWith("web_audio_")
     }
     val fileOptions = metadata.options.filter { it.formatSelector == "direct_file" }
     val isDirectFile = fileOptions.isNotEmpty()
     val isHls = metadata.options.any { it.formatSelector.startsWith("hls_") }
+    val isYtDlp = metadata.options.any { it.formatSelector.startsWith("ytdlp_") }
     val isWeb = metadata.options.any { it.formatSelector.startsWith("web_") }
 
     val sourceBadge = when {
         isDirectFile -> if (metadata.uploader.contains("Parallel", ignoreCase = true)) "DIRECT • 6×" else "DIRECT FILE"
         isHls -> "HLS • 6×"
+        isYtDlp -> "YT-DLP"
         isWeb -> "WEB"
         else -> "FAST"
     }
     val badgeColor = when {
         isDirectFile -> MaterialTheme.colorScheme.secondary
         isHls -> MaterialTheme.colorScheme.primary
+        isYtDlp -> MaterialTheme.colorScheme.primary
         isWeb -> MaterialTheme.colorScheme.primary
         else -> MaterialTheme.colorScheme.secondary
     }
@@ -595,6 +600,7 @@ private fun VideoDetailsAndQualitySection(
                         selectedOption.formatSelector == "direct_file" -> selectedOption.label
                         selectedOption.formatSelector.startsWith("audio_") -> "${selectedOption.label} M4A"
                         selectedOption.formatSelector.startsWith("web_audio_") -> "${selectedOption.label} ${selectedOption.codecSummary}"
+                        selectedOption.formatSelector.startsWith("ytdlp_audio:") -> "${selectedOption.label} ${selectedOption.codecSummary.substringBefore(" •")}"
                         selectedOption.formatSelector.startsWith("hls_") -> "${selectedOption.label} HLS"
                         selectedOption.formatSelector.startsWith("av1_") -> "${selectedOption.label} AV1"
                         selectedOption.formatSelector.startsWith("h264_") -> "${selectedOption.label} H.264"

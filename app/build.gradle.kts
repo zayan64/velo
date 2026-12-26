@@ -16,8 +16,8 @@ android {
     applicationId = "com.aistudio.velodownloader.k9m4px"
     minSdk = 24
     targetSdk = 36
-    versionCode = 38
-    versionName = "5.0.2"
+    versionCode = 39
+    versionName = "6.0.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -71,6 +71,10 @@ android {
   }
   packaging {
     jniLibs {
+      useLegacyPackaging = true
+      pickFirsts += setOf("**/libpython.so", "**/libpython.zip.so", "**/libqjs.so")
+      keepDebugSymbols += "**/*.so"
+      excludes += setOf("**/libpy__test*.so", "**/libpy__xx*.so", "**/libpy_xx*.so")
     }
   }
   testOptions { unitTests { isIncludeAndroidResources = true } }
@@ -122,6 +126,9 @@ dependencies {
   implementation(libs.androidx.work.runtime.ktx)
   implementation(libs.coil.compose)
   coreLibraryDesugaring("com.android.tools:desugar_jdk_libs_nio:2.1.5")
+  // Keep ytdlnis Python 3.14 first so its runtime (with curl_cffi + QuickJS) wins pickFirst
+  implementation("io.github.deniscerri:ytdlnis_packages.python:3.14.8")
+  implementation("io.github.junkfood02.youtubedl-android:library:0.18.1")
   implementation("com.github.teamnewpipe:NewPipeExtractor:v0.27.1")
   implementation("androidx.media3:media3-muxer:1.5.1")
   implementation("androidx.media3:media3-common:1.5.1")

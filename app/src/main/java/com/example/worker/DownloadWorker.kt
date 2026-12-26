@@ -21,6 +21,8 @@ import android.webkit.MimeTypeMap
 import com.example.data.extractor.NewPipeDownloader
 import com.example.data.extractor.HlsDownloader
 import com.example.data.extractor.UniversalDownloader
+import com.yausername.youtubedl_android.YoutubeDL
+import com.yausername.youtubedl_android.YoutubeDLRequest
 import com.example.data.repository.YoutubeDlRepository
 import com.example.data.local.DownloadHistoryEntity
 import com.example.data.local.DownloadStatus
@@ -204,6 +206,123 @@ class DownloadWorker(
                 val ext = produced.extension.lowercase(Locale.US).ifBlank { "ts" }
                 val mimeType = if (ext == "mp4") "video/mp4" else "video/mp2t"
                 val finalName = "${safeBaseName}_${qualityLabel}.$ext"
+                val saved = MediaStoreSaver.saveAnyFileToDownloads(
+                    context = applicationContext,
+                    sourceFile = produced,
+                    desiredFileName = finalName,
+                    mimeType = mimeType,
+                )
+
+                app.historyRepository.insert(
+                    DownloadHistoryEntity(
+                        videoUrl = videoUrl,
+                        title = title,
+                        thumbnailUrl = thumbnailUrl,
+                        selectedQuality = qualityLabel,
+                        fileSizeBytes = saved.fileSizeBytes,
+                        createdAtMillis = System.currentTimeMillis(),
+                        filePath = saved.displayPath,
+                        contentUri = saved.contentUri,
+                        status = DownloadStatus.COMPLETED,
+                    ),
+                )
+                DownloadProgressBus.clear(processId)
+                showCompletionNotification(title, success = true, message = saved.displayPath)
+                return@withContext Result.success(
+                    workDataOf(
+                        KEY_RESULT_FILE_PATH to saved.displayPath,
+                        KEY_RESULT_CONTENT_URI to saved.contentUri,
+                        KEY_RESULT_FILE_SIZE to saved.fileSizeBytes,
+                    ),
+                )
+            }
+            if (formatSelector.startsWith("ytdlp_v:") ||
+                formatSelector.startsWith("ytdlp_c:") ||
+                formatSelector.startsWith("ytdlp_audio:")
+            ) {
+                val ytdlpSelector = formatSelector.substringAfter(':').ifBlank { "best" }
+                if (!app.ensureYoutubeDlInitialized()) {
+                    throw IllegalStateException("yt-dlp runtime failed to initialize")
+                }
+
+                val ytdlpCacheDir = File(applicationContext.cacheDir, "ytdlp").apply { mkdirs() }
+                val outTemplate = File(tempDir, "${safeBaseName}_%(title).60s.%(ext)s").absolutePath
+                val request = YoutubeDLRequest(videoUrl).apply {
+                    addOption("-f", ytdlpSelector)
+                    addOption("--no-playlist")
+                    addOption("--no-mtime")
+                    addOption("--newline")
+                    addOption("--cache-dir", ytdlpCacheDir.absolutePath)
+                    addOption("--concurrent-fragments", "4")
+                    addOption("--socket-timeout", "15")
+                    addOption("--retries", "3")
+                    addOption("-o", outTemplate)
+                }
+
+                var lastYtEmit = 0L
+                YoutubeDL.getInstance().execute(request, processId) { progress, etaInSeconds, line ->
+                    val now = System.currentTimeMillis()
+                    if (now - lastYtEmit >= 250L || progress >= 99.9f) {
+                        lastYtEmit = now
+                        val pct = progress.coerceIn(0f, 100f)
+                        val etaText = if (etaInSeconds > 0L) "${etaInSeconds}s left" else ""
+                        DownloadProgressBus.update(
+                            LiveDownloadProgress(
+                                workId = processId,
+                                progressPercent = pct,
+                                downloadedMb = 0f,
+                                totalMb = 0f,
+                                speed = etaText,
+                                stage = if (pct >= 99.9f) STAGE_SAVING else STAGE_DOWNLOADING,
+                            ),
+                        )
+                        if (now - lastNotificationUpdateMs >= 500L) {
+                            lastNotificationUpdateMs = now
+                            notificationManager.notify(
+                                notificationId,
+                                createForegroundInfo(
+                                    title = title,
+                                    percent = pct.toInt(),
+                                    indeterminate = pct <= 0f,
+                                    statusText = "${pct.toInt()}% • ${etaText.ifBlank { line.take(28) }}",
+                                ).notification,
+                            )
+                        }
+                    }
+                }
+
+                val producedFiles = tempDir.listFiles()
+                    ?.filter { it.isFile && !it.name.endsWith(".part") && !it.name.endsWith(".ytdl") && it.length() > 0L }
+                    ?.sortedByDescending { it.length() }
+                    .orEmpty()
+
+                val produced = when {
+                    producedFiles.isEmpty() -> throw IllegalStateException("yt-dlp completed but no output file was created")
+                    producedFiles.size >= 2 && !isAudioOnly -> {
+                        val videoPart = producedFiles[0]
+                        val audioPart = producedFiles.firstOrNull { it != videoPart && it.extension.lowercase(Locale.US) in setOf("m4a", "mp4", "aac", "opus", "webm") }
+                        if (audioPart != null) {
+                            val muxed = File(tempDir, "${safeBaseName}_${qualityLabel}.mp4")
+                            Mp4Muxer.mux(
+                                context = applicationContext,
+                                videoFile = videoPart,
+                                audioFile = audioPart,
+                                outputFile = muxed,
+                                isAv1 = isAv1,
+                            )
+                            muxed
+                        } else {
+                            videoPart
+                        }
+                    }
+                    else -> producedFiles.first()
+                }
+
+                val ext = produced.extension.lowercase(Locale.US).ifBlank { if (isAudioOnly) "m4a" else "mp4" }
+                val mimeType = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
+                    ?: if (isAudioOnly) "audio/mp4" else "video/mp4"
+                val finalName = "${safeBaseName}_${qualityLabel}.$ext"
+
                 val saved = MediaStoreSaver.saveAnyFileToDownloads(
                     context = applicationContext,
                     sourceFile = produced,

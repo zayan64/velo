@@ -1,51 +1,89 @@
 package com.example.data.repository
 
 import android.content.Context
+import com.example.VeloApp
+import com.example.data.extractor.ExtractorUpdater
 import com.example.data.extractor.FormatParser
 import com.example.data.extractor.HeadlessWebSniffer
 import com.example.data.extractor.HlsDownloader
 import com.example.data.extractor.UniversalDownloader
 import com.example.data.extractor.VideoMetadata
 import com.example.data.extractor.VideoQualityOption
-import com.example.data.extractor.WebMediaExtractor
+import com.yausername.youtubedl_android.YoutubeDL
+import com.yausername.youtubedl_android.YoutubeDLRequest
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
 import org.schabi.newpipe.extractor.ServiceList
 import org.schabi.newpipe.extractor.StreamingService
 import org.schabi.newpipe.extractor.stream.StreamInfo
+import java.io.File
 import java.util.Locale
+import kotlin.math.abs
 
 class NeedsBrowserScanException(message: String) : Exception(message)
 
 class YoutubeDlRepository(private val appContext: Context) {
+
+    private object FormatRules {
+        private val ladder = listOf(144, 240, 360, 480, 720, 1080, 1440, 2160, 4320)
+
+        // 1080x1920 and 1920x800 both snap to "1080p"; odd sizes keep their real number
+        fun label(w: Int?, h: Int?): String {
+            if (w == null || h == null || w <= 0 || h <= 0) {
+                return if (h != null && h > 0) "${h}p" else "Original"
+            }
+            val raw = maxOf(minOf(w, h), maxOf(w, h) * 9 / 16)
+            val snap = ladder.firstOrNull { abs(it - raw) <= it * 0.05 }
+            return "${snap ?: raw}p"
+        }
+
+        fun sizeBytes(f: JSONObject, durationSec: Double?): Long {
+            val exact = f.optLong("filesize", 0L)
+            if (exact > 0L) return exact
+            val approx = f.optLong("filesize_approx", 0L)
+            if (approx > 0L) return approx
+            val kbps = f.optDouble("tbr", 0.0)
+            if (kbps > 0.0 && durationSec != null && durationSec > 0.0) {
+                return (kbps * 125.0 * durationSec).toLong()
+            }
+            val abr = f.optDouble("abr", 0.0)
+            if (abr > 0.0 && durationSec != null && durationSec > 0.0) {
+                return (abr * 125.0 * durationSec).toLong()
+            }
+            return 0L
+        }
+
+        fun usable(f: JSONObject): Boolean {
+            val proto = f.optString("protocol").lowercase(Locale.US)
+            val drm = f.optString("has_drm").lowercase(Locale.US)
+            return proto != "mhtml" && drm != "true" && drm != "maybe"
+        }
+
+        // Original audio first (highest language_preference), then M4A, then bitrate
+        fun bestAudio(audio: List<JSONObject>): JSONObject? = audio.maxWithOrNull(
+            compareBy<JSONObject>(
+                { it.optInt("language_preference", -1) },
+                { if (it.optString("ext").equals("m4a", ignoreCase = true)) 1 else 0 },
+                { it.optDouble("abr", it.optDouble("tbr", 0.0)) },
+            ),
+        )
+    }
+
     suspend fun fetchVideoMetadata(
         rawUrl: String,
         referer: String? = null,
         cookie: String? = null,
         onUpdatingExtractor: () -> Unit = {},
     ): Result<VideoMetadata> = withContext(Dispatchers.IO) {
+        // Tier 0: Normalize URL (strip surrounding whitespace, accept only http/https)
         val url = rawUrl.trim()
-        if (url.isBlank()) {
-            return@withContext Result.failure(IllegalArgumentException("URL cannot be empty"))
+        if (!url.startsWith("http://", ignoreCase = true) && !url.startsWith("https://", ignoreCase = true)) {
+            return@withContext Result.failure(IllegalArgumentException("Enter a valid http/https link"))
         }
 
-        // 1. Fast pure-Kotlin NewPipeExtractor (YouTube original-only audio, SoundCloud, Bandcamp, MediaCCC)
-        val newPipeService = detectNewPipeService(url)
-        if (newPipeService != null) {
-            val npResult = runCatching {
-                val streamInfo = StreamInfo.getInfo(newPipeService, url)
-                FormatParser.fromStreamInfo(url, streamInfo)
-            }
-            if (npResult.isSuccess && npResult.getOrNull()?.options?.isNotEmpty() == true) {
-                return@withContext npResult
-            }
-            return@withContext Result.failure(
-                npResult.exceptionOrNull()
-                    ?: NeedsBrowserScanException("Could not extract stream from this link."),
-            )
-        }
-
-        // 2. Direct HLS (.m3u8) master playlist — exposes every real resolution with bandwidth estimates
+        // Tier 1: Direct probe (.m3u8 HLS master or direct file with 6x Range support)
         if (HlsDownloader.looksLikeHlsUrl(url)) {
             val hls = HlsDownloader.probeHls(url, referer = referer, cookie = cookie)
             if (hls != null && hls.variants.isNotEmpty()) {
@@ -53,7 +91,6 @@ class YoutubeDlRepository(private val appContext: Context) {
             }
         }
 
-        // 3. Direct HTTP file probe (MP4, MP3, PDF, ZIP, APK, images, docs, etc.) — 6x parallel Range download
         val directInfo = UniversalDownloader.probeDirectFile(url)
         if (directInfo != null) {
             if (directInfo.mimeType.contains("mpegurl", ignoreCase = true) ||
@@ -89,110 +126,342 @@ class YoutubeDlRepository(private val appContext: Context) {
             )
         }
 
-        // 4. Lightweight HTML / OpenGraph / Instagram Embed / Reddit JSON extraction
-        val web = WebMediaExtractor.extractFromPage(url)
-        if (web != null && web.mediaUrls.isNotEmpty()) {
-            val built = buildWebMetadata(
-                sourceUrl = url,
-                title = web.title,
-                uploader = web.uploader,
-                thumbnailUrl = web.thumbnailUrl,
-                durationSeconds = web.durationSeconds,
-                mediaUrls = web.mediaUrls,
-                referer = url,
-                cookie = cookie,
-            )
-            return@withContext Result.success(built)
+        // Tier 2: Fast pure-Kotlin NewPipeExtractor (YT original audio, SoundCloud, Bandcamp, MediaCCC)
+        val newPipeService = detectNewPipeService(url)
+        if (newPipeService != null) {
+            val npResult = runCatching {
+                val streamInfo = StreamInfo.getInfo(newPipeService, url)
+                FormatParser.fromStreamInfo(url, streamInfo)
+            }
+            if (npResult.isSuccess && npResult.getOrNull()?.options?.isNotEmpty() == true) {
+                return@withContext npResult
+            }
+            // Silently fall through to Tier 3 (yt-dlp)
         }
 
-        // 5. Fully automatic background headless WebView sniff (zero user interaction required)
-        onUpdatingExtractor()
-        val sniffed = HeadlessWebSniffer.sniff(appContext, url, timeoutMs = 10_000L)
-        if (sniffed != null && sniffed.mediaUrls.isNotEmpty()) {
-            val built = buildWebMetadata(
-                sourceUrl = url,
-                title = sniffed.title.ifBlank { "Web Media" },
-                uploader = "Auto-Detected",
-                thumbnailUrl = "",
-                durationSeconds = 0L,
-                mediaUrls = sniffed.mediaUrls,
-                referer = sniffed.referer,
-                cookie = sniffed.cookie.ifBlank { cookie },
-            )
-            return@withContext Result.success(built)
+        // Tier 3: On-device yt-dlp (with Python 3.14 + curl_cffi TLS impersonation + QuickJS)
+        val ytdlpResult = resolveWithYtDlp(url, allowAutoUpdate = true, onUpdatingExtractor = onUpdatingExtractor)
+        if (ytdlpResult.isSuccess) {
+            return@withContext ytdlpResult
         }
 
-        // 6. Final fallback only if page requires login/CAPTCHA/DRM or timed out
-        Result.failure(
-            NeedsBrowserScanException(
-                "Could not detect media automatically (may require login or CAPTCHA). Tap \"Scan Page\" to open it manually.",
-            ),
-        )
-    }
+        val ytdlpErr = ytdlpResult.exceptionOrNull()
+        val errMsg = ytdlpErr?.message.orEmpty().lowercase(Locale.US)
+        val isHardStop = errMsg.contains("drm") || errMsg.contains("protected") ||
+            errMsg.contains("private") || errMsg.contains("login") || errMsg.contains("members-only")
 
-    private suspend fun buildWebMetadata(
-        sourceUrl: String,
-        title: String,
-        uploader: String,
-        thumbnailUrl: String,
-        durationSeconds: Long,
-        mediaUrls: List<String>,
-        referer: String?,
-        cookie: String?,
-    ): VideoMetadata {
-        val primary = mediaUrls.first()
-        if (HlsDownloader.looksLikeHlsUrl(primary)) {
-            val hls = HlsDownloader.probeHls(primary, referer = referer, cookie = cookie)
-            if (hls != null && hls.variants.isNotEmpty()) {
-                val hlsMeta = buildHlsMetadata(hls, sourceUrl)
-                return hlsMeta.copy(
-                    title = title.ifBlank { hlsMeta.title },
-                    uploader = "$uploader • HLS",
-                    thumbnailUrl = thumbnailUrl,
-                    durationSeconds = if (durationSeconds > 0L) durationSeconds else hlsMeta.durationSeconds,
+        // Tier 4: Automatic background headless WebView sniffer ONLY when yt-dlp reports unsupported URL
+        if (!isHardStop && (errMsg.contains("unsupported url") || errMsg.contains("no video formats"))) {
+            val sniffed = HeadlessWebSniffer.sniff(appContext, url, timeoutMs = 12_000L)
+            if (sniffed != null && sniffed.mediaUrls.isNotEmpty()) {
+                val primary = sniffed.mediaUrls.first()
+                if (HlsDownloader.looksLikeHlsUrl(primary)) {
+                    val hls = HlsDownloader.probeHls(primary, referer = sniffed.referer, cookie = sniffed.cookie.ifBlank { cookie })
+                    if (hls != null && hls.variants.isNotEmpty()) {
+                        return@withContext Result.success(
+                            buildHlsMetadata(hls, url).copy(
+                                title = sniffed.title.ifBlank { hls.title },
+                                uploader = "Auto-Detected • HLS",
+                            ),
+                        )
+                    }
+                }
+                val webOptions = sniffed.mediaUrls.take(6).mapIndexed { index, mediaUrl ->
+                    val ext = mediaUrl.substringBefore('?').substringBefore('#')
+                        .substringAfterLast('.', "MP4").uppercase(Locale.US).take(5)
+                    val isAudio = ext in setOf("MP3", "M4A", "OGG", "OPUS", "FLAC", "WAV", "AAC")
+                    VideoQualityOption(
+                        height = if (isAudio) 0 else (1080 - index).coerceAtLeast(360),
+                        label = if (isAudio) "Audio" else if (sniffed.mediaUrls.size == 1) ext else "Stream ${index + 1}",
+                        estimatedSizeBytes = 0L,
+                        formatSelector = if (isAudio) "web_audio_$index" else "web_video_$index",
+                        codecSummary = ext,
+                        videoUrl = mediaUrl,
+                        audioUrl = null,
+                        videoBytes = 0L,
+                        audioBytes = 0L,
+                    )
+                }
+                return@withContext Result.success(
+                    VideoMetadata(
+                        url = url,
+                        title = sniffed.title.ifBlank { "Web Media" },
+                        uploader = "Auto-Detected • Web",
+                        durationSeconds = 0L,
+                        thumbnailUrl = "",
+                        options = webOptions,
+                    ),
                 )
             }
         }
 
-        val options = mediaUrls.take(6).mapIndexed { index, mediaUrl ->
-            val ext = mediaUrl.substringBefore('?').substringBefore('#')
-                .substringAfterLast('.', "MP4").uppercase(Locale.US).take(5)
-            val isAudio = ext in setOf("MP3", "M4A", "OGG", "OPUS", "FLAC", "WAV", "AAC")
-            val isHls = ext == "M3U8"
-            val probedSize = if (!isHls && index == 0) {
-                UniversalDownloader.probeDirectFile(mediaUrl)?.contentLength ?: 0L
-            } else {
-                0L
+        // Clean user-facing error for known unrecoverable states
+        val friendlyMessage = when {
+            errMsg.contains("drm") -> "Protected content. Velo can't download DRM-protected streams."
+            errMsg.contains("rate-limit") || errMsg.contains("429") -> "Rate-limit reached. Try again later."
+            errMsg.contains("private") || errMsg.contains("login") -> "This post requires sign-in or is private."
+            else -> ytdlpErr?.message?.takeIf { it.isNotBlank() }
+                ?: "No downloadable media found for this link."
+        }
+        Result.failure(
+            if (isHardStop) IllegalStateException(friendlyMessage)
+            else NeedsBrowserScanException(friendlyMessage),
+        )
+    }
+
+    private suspend fun resolveWithYtDlp(
+        url: String,
+        allowAutoUpdate: Boolean,
+        onUpdatingExtractor: () -> Unit,
+    ): Result<VideoMetadata> {
+        val app = appContext.applicationContext as VeloApp
+        if (!app.isYoutubeDlReady) {
+            onUpdatingExtractor()
+            if (!app.ensureYoutubeDlInitialized()) {
+                return Result.failure(IllegalStateException("yt-dlp runtime failed to initialize"))
             }
-            VideoQualityOption(
-                height = if (isAudio) 0 else (1080 - index).coerceAtLeast(360),
-                label = when {
-                    isAudio -> "Audio"
-                    isHls -> "HLS"
-                    mediaUrls.size == 1 -> ext
-                    else -> "Stream ${index + 1}"
-                },
-                estimatedSizeBytes = probedSize,
-                formatSelector = when {
-                    isHls -> "hls_stream"
-                    isAudio -> "web_audio_$index"
-                    else -> "web_video_$index"
-                },
-                codecSummary = if (isHls) "HLS Playlist" else ext,
-                videoUrl = mediaUrl,
-                audioUrl = null,
-                videoBytes = probedSize,
-                audioBytes = 0L,
+        }
+
+        val cacheDir = File(appContext.cacheDir, "ytdlp").apply { mkdirs() }
+        val req = YoutubeDLRequest(url).apply {
+            addOption("-J")
+            addOption("--no-warnings")
+            addOption("--no-playlist")
+            addOption("--cache-dir", cacheDir.absolutePath)
+            addOption("--socket-timeout", "15")
+            addOption("--extractor-retries", "2")
+        }
+
+        return try {
+            val rawOut = YoutubeDL.getInstance().execute(req).out.trim()
+            if (rawOut.isBlank()) {
+                throw IllegalStateException("Empty response from yt-dlp")
+            }
+            val json = JSONObject(rawOut)
+            val title = json.optString("title").takeIf { it.isNotBlank() } ?: "Media"
+            val extractor = json.optString("extractor_key").ifBlank { "Web" }
+            val rawUploader = json.optString("uploader").ifBlank { json.optString("channel") }
+            val uploader = if (rawUploader.isNotBlank()) "$rawUploader • $extractor" else extractor
+            val durationDouble = json.optDouble("duration", 0.0).takeIf { !it.isNaN() && it > 0.0 }
+            val durationSec = durationDouble?.toLong() ?: 0L
+            val thumb = json.optString("thumbnail").orEmpty()
+
+            val formatsArr = json.optJSONArray("formats") ?: JSONArray().apply { put(json) }
+            val options = parseYtDlpFormats(url, formatsArr, durationDouble)
+            if (options.isEmpty()) {
+                throw IllegalStateException("No video formats found")
+            }
+            Result.success(
+                VideoMetadata(
+                    url = url,
+                    title = title,
+                    uploader = uploader,
+                    durationSeconds = durationSec,
+                    thumbnailUrl = thumb,
+                    options = options,
+                ),
+            )
+        } catch (e: Exception) {
+            val msg = e.message.orEmpty().lowercase(Locale.US)
+            val shouldUpdate = allowAutoUpdate &&
+                !msg.contains("drm") &&
+                !msg.contains("private") &&
+                !msg.contains("login") &&
+                !msg.contains("unsupported url") &&
+                !msg.contains("unknown host")
+            if (shouldUpdate) {
+                onUpdatingExtractor()
+                val updated = ExtractorUpdater.updateIfCooldownElapsed(appContext)
+                if (updated) {
+                    return resolveWithYtDlp(url, allowAutoUpdate = false, onUpdatingExtractor = onUpdatingExtractor)
+                }
+            }
+            Result.failure(e)
+        }
+    }
+
+    private fun parseYtDlpFormats(
+        sourceUrl: String,
+        formatsArr: JSONArray,
+        durationSec: Double?,
+    ): List<VideoQualityOption> {
+        val usable = mutableListOf<JSONObject>()
+        for (i in 0 until formatsArr.length()) {
+            val f = formatsArr.optJSONObject(i) ?: continue
+            if (FormatRules.usable(f)) usable.add(f)
+        }
+
+        val audioOnly = usable.filter { f ->
+            val vcodec = f.optString("vcodec")
+            val acodec = f.optString("acodec")
+            vcodec == "none" && acodec.isNotBlank() && acodec != "none"
+        }
+        val bestAudio = FormatRules.bestAudio(audioOnly)
+        val bestAudioId = bestAudio?.optString("format_id")?.takeIf { it.isNotBlank() }
+        val bestAudioBytes = bestAudio?.let { FormatRules.sizeBytes(it, durationSec) } ?: 0L
+
+        val videos = usable.filter { f ->
+            val vcodec = f.optString("vcodec")
+            val h = f.optInt("height", 0)
+            vcodec != "none" && h >= 144
+        }
+
+        // Group by snapped label (so 1080x1920 & 1920x800 both become "1080p")
+        data class Candidate(
+            val label: String,
+            val height: Int,
+            val fps: Int,
+            val codecFamily: String,
+            val formatId: String,
+            val ext: String,
+            val hasAudio: Boolean,
+            val sizeBytes: Long,
+            val isH264: Boolean,
+            val tbr: Double,
+        )
+
+        val candidates = videos.mapNotNull { f ->
+            val formatId = f.optString("format_id").trim()
+            if (formatId.isBlank()) return@mapNotNull null
+            val w = f.optInt("width", 0).takeIf { it > 0 }
+            val h = f.optInt("height", 0).takeIf { it > 0 } ?: return@mapNotNull null
+            val lbl = FormatRules.label(w, h)
+            val fps = f.optDouble("fps", 0.0).toInt().coerceAtLeast(0)
+            val vcodec = f.optString("vcodec").lowercase(Locale.US)
+            val acodec = f.optString("acodec").lowercase(Locale.US)
+            val hasAudio = acodec.isNotBlank() && acodec != "none"
+            val isH264 = vcodec.startsWith("avc")
+            val codecFamily = when {
+                isH264 -> "H.264"
+                vcodec.startsWith("av01") -> "AV1"
+                vcodec.startsWith("vp9") || vcodec.startsWith("vp09") -> "VP9"
+                vcodec.startsWith("hev") || vcodec.startsWith("hvc") -> "HEVC"
+                else -> f.optString("ext").uppercase(Locale.US).ifBlank { "VIDEO" }
+            }
+            val rawBytes = FormatRules.sizeBytes(f, durationSec)
+            val totalBytes = if (!hasAudio && bestAudioBytes > 0L && rawBytes > 0L) {
+                rawBytes + bestAudioBytes
+            } else {
+                rawBytes
+            }
+            Candidate(
+                label = lbl,
+                height = h,
+                fps = fps,
+                codecFamily = codecFamily,
+                formatId = formatId,
+                ext = f.optString("ext").lowercase(Locale.US),
+                hasAudio = hasAudio,
+                sizeBytes = totalBytes,
+                isH264 = isH264,
+                tbr = f.optDouble("tbr", 0.0),
             )
         }
-        return VideoMetadata(
-            url = sourceUrl,
-            title = title,
-            uploader = "$uploader • Web",
-            durationSeconds = durationSeconds,
-            thumbnailUrl = thumbnailUrl,
-            options = options,
-        )
+
+        val options = mutableListOf<VideoQualityOption>()
+        // Deduplicate by (label, codecFamily) preferring muxed H.264/MP4, then highest fps/bitrate
+        val byLabel = candidates.groupBy { it.label }
+        val sortedLabels = byLabel.keys.sortedByDescending { lbl ->
+            lbl.removeSuffix("p").toIntOrNull() ?: 0
+        }
+
+        for (lbl in sortedLabels) {
+            val group = byLabel[lbl].orEmpty()
+            val standard = group
+                .filter { it.codecFamily != "AV1" && it.codecFamily != "VP9" }
+                .maxWithOrNull(
+                    compareBy<Candidate>(
+                        { if (it.hasAudio) 2 else 0 },
+                        { if (it.isH264) 2 else 0 },
+                        { if (it.ext == "mp4") 1 else 0 },
+                        { it.fps },
+                        { it.tbr },
+                    ),
+                ) ?: group.maxWithOrNull(
+                compareBy<Candidate>(
+                    { if (it.hasAudio) 2 else 0 },
+                    { it.fps },
+                    { it.tbr },
+                ),
+            )
+
+            if (standard != null) {
+                val fpsPart = if (standard.fps >= 50) " ${standard.fps}fps" else ""
+                val selector = if (standard.hasAudio) {
+                    "ytdlp_v:${standard.formatId}"
+                } else {
+                    val audioPart = bestAudioId ?: "bestaudio"
+                    "ytdlp_v:${standard.formatId}+$audioPart/${standard.formatId}+bestaudio/best[height<=${standard.height}]/best"
+                }
+                options.add(
+                    VideoQualityOption(
+                        height = standard.label.removeSuffix("p").toIntOrNull() ?: standard.height,
+                        label = standard.label,
+                        estimatedSizeBytes = standard.sizeBytes,
+                        formatSelector = selector,
+                        codecSummary = "${standard.codecFamily}$fpsPart",
+                        videoUrl = sourceUrl,
+                        audioUrl = null,
+                        videoBytes = standard.sizeBytes,
+                        audioBytes = if (standard.hasAudio) 0L else bestAudioBytes,
+                    ),
+                )
+            }
+
+            val compact = group
+                .filter { (it.codecFamily == "AV1" || it.codecFamily == "VP9") && it.formatId != standard?.formatId }
+                .maxWithOrNull(
+                    compareBy<Candidate>(
+                        { if (it.codecFamily == "AV1") 2 else 1 },
+                        { it.fps },
+                        { it.tbr },
+                    ),
+                )
+
+            if (compact != null) {
+                val fpsPart = if (compact.fps >= 50) " ${compact.fps}fps" else ""
+                val selector = if (compact.hasAudio) {
+                    "ytdlp_c:${compact.formatId}"
+                } else {
+                    val audioPart = bestAudioId ?: "bestaudio"
+                    "ytdlp_c:${compact.formatId}+$audioPart/${compact.formatId}+bestaudio/best[height<=${compact.height}]/best"
+                }
+                options.add(
+                    VideoQualityOption(
+                        height = compact.label.removeSuffix("p").toIntOrNull() ?: compact.height,
+                        label = compact.label,
+                        estimatedSizeBytes = compact.sizeBytes,
+                        formatSelector = selector,
+                        codecSummary = "${compact.codecFamily}$fpsPart",
+                        videoUrl = sourceUrl,
+                        audioUrl = null,
+                        videoBytes = compact.sizeBytes,
+                        audioBytes = if (compact.hasAudio) 0L else bestAudioBytes,
+                    ),
+                )
+            }
+        }
+
+        if (bestAudio != null && bestAudioId != null) {
+            val ext = bestAudio.optString("ext").uppercase(Locale.US).ifBlank { "M4A" }
+            val abr = bestAudio.optDouble("abr", 0.0).toInt()
+            val kbps = if (abr > 0) " • ${abr} kbps" else ""
+            options.add(
+                VideoQualityOption(
+                    height = 0,
+                    label = "Audio",
+                    estimatedSizeBytes = bestAudioBytes,
+                    formatSelector = "ytdlp_audio:$bestAudioId/bestaudio[ext=m4a]/bestaudio",
+                    codecSummary = "$ext$kbps",
+                    videoUrl = sourceUrl,
+                    audioUrl = null,
+                    videoBytes = bestAudioBytes,
+                    audioBytes = 0L,
+                ),
+            )
+        }
+
+        return options
     }
 
     private fun buildHlsMetadata(
