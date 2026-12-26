@@ -142,12 +142,12 @@ class DownloadWorker(
                         videoUrl = videoUrl,
                         title = targetName,
                         thumbnailUrl = thumbnailUrl,
-                        qualityLabel = qualityLabel,
+                        selectedQuality = qualityLabel,
                         fileSizeBytes = saved.fileSizeBytes,
+                        createdAtMillis = System.currentTimeMillis(),
                         filePath = saved.displayPath,
                         contentUri = saved.contentUri,
                         status = DownloadStatus.COMPLETED,
-                        errorMessage = null,
                     ),
                 )
                 DownloadProgressBus.clear(processId)
@@ -238,12 +238,12 @@ class DownloadWorker(
                         videoUrl = videoUrl,
                         title = title,
                         thumbnailUrl = thumbnailUrl,
-                        qualityLabel = qualityLabel,
+                        selectedQuality = qualityLabel,
                         fileSizeBytes = saved.fileSizeBytes,
+                        createdAtMillis = System.currentTimeMillis(),
                         filePath = saved.displayPath,
                         contentUri = saved.contentUri,
                         status = DownloadStatus.COMPLETED,
-                        errorMessage = null,
                     ),
                 )
                 DownloadProgressBus.clear(processId)
@@ -470,7 +470,7 @@ class DownloadWorker(
                 if (e is CancellationException || e.message?.contains("403") != true) {
                     throw e
                 }
-                val refreshed = YoutubeDlRepository().fetchVideoMetadata(videoUrl).getOrNull()
+                val refreshed = YoutubeDlRepository(applicationContext).fetchVideoMetadata(videoUrl).getOrNull()
                     ?: throw e
                 val matched = refreshed.options.firstOrNull {
                     it.label == qualityLabel &&
