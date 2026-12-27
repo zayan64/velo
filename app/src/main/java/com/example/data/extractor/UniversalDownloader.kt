@@ -134,6 +134,9 @@ object UniversalDownloader {
 
         val name = parseFileName(contentDisposition, finalUrl, cleanMime)
         val ext = name.substringAfterLast('.', "").lowercase(Locale.US)
+        if (cleanMime == "application/dash+xml" || ext == "mpd") {
+            return null
+        }
         val resolvedMime = when {
             cleanMime.isNotBlank() && cleanMime != "application/octet-stream" && !isHtml -> cleanMime
             ext.isNotBlank() -> MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "application/octet-stream"

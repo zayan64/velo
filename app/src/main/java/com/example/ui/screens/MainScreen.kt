@@ -590,7 +590,11 @@ private fun VideoDetailsAndQualitySection(
                         selectedOption.formatSelector.startsWith("h264_") -> "${selectedOption.label} H.264"
                         else -> {
                             val codecShort = selectedOption.codecSummary.substringBefore(" ").trim()
-                            if (codecShort.isNotBlank()) "${selectedOption.label} $codecShort" else selectedOption.label
+                            if (codecShort.isNotBlank() && !codecShort.equals(selectedOption.label, ignoreCase = true)) {
+                                "${selectedOption.label} $codecShort"
+                            } else {
+                                selectedOption.label
+                            }
                         }
                     }
                     "${stringResource(R.string.action_download)} • $tag$sizePart"

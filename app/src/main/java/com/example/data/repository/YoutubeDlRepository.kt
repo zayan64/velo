@@ -11,6 +11,8 @@ import com.example.data.extractor.VeloError
 import com.example.data.extractor.VideoMetadata
 import com.example.data.extractor.VideoQualityOption
 import com.example.data.network.UrlNormalizer
+import com.example.data.network.VeloHttpClient
+import okhttp3.Request
 import com.example.data.network.cancelling
 import com.yausername.youtubedl_android.YoutubeDL
 import com.yausername.youtubedl_android.YoutubeDLRequest
@@ -107,12 +109,42 @@ class YoutubeDlRepository(private val appContext: Context) {
             trimmed
         }
 
-        // Tier 1: Direct probe (.m3u8 HLS master or direct file with 6x Range support)
+        // Tier 1: Direct probe (.m3u8 HLS master, DRM .mpd fast-fail, or direct file with 6x Range support)
         if (HlsDownloader.looksLikeHlsUrl(url)) {
-            val hls = HlsDownloader.probeHls(url, referer = referer, cookie = cookie)
+            val hls = try {
+                HlsDownloader.probeHls(url, referer = referer, cookie = cookie)
+            } catch (e: IllegalStateException) {
+                if (e.message?.contains("DRM", ignoreCase = true) == true) {
+                    return@withContext Result.failure(e)
+                }
+                null
+            }
             if (hls != null && hls.variants.isNotEmpty()) {
                 return@withContext Result.success(buildHlsMetadata(hls, url))
             }
+        }
+
+        val cleanPathLower = url.substringBefore('?').substringBefore('#').lowercase(Locale.US)
+        if (cleanPathLower.endsWith(".mpd")) {
+            val hasDrmTag = runCatching {
+                val req = Request.Builder()
+                    .url(url)
+                    .get()
+                    .header("Range", "bytes=0-65535")
+                    .apply {
+                        if (!referer.isNullOrBlank()) header("Referer", referer)
+                        if (!cookie.isNullOrBlank()) header("Cookie", cookie)
+                    }
+                    .build()
+                VeloHttpClient.base.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful && resp.code != 206) return@use false
+                    resp.body?.string()?.contains("<ContentProtection", ignoreCase = true) == true
+                }
+            }.getOrDefault(false)
+            if (hasDrmTag) {
+                return@withContext Result.failure(IllegalStateException(VeloError.DrmUnsupported.userMessage))
+            }
+            return@withContext Result.failure(IllegalStateException("DASH (.mpd) manifests are not supported for direct download yet."))
         }
 
         val knownNewPipe = detectNewPipeService(url)
@@ -121,7 +153,14 @@ class YoutubeDlRepository(private val appContext: Context) {
             if (directInfo.mimeType.contains("mpegurl", ignoreCase = true) ||
                 HlsDownloader.looksLikeHlsUrl(directInfo.url)
             ) {
-                val hls = HlsDownloader.probeHls(directInfo.url, referer = referer, cookie = cookie)
+                val hls = try {
+                    HlsDownloader.probeHls(directInfo.url, referer = referer, cookie = cookie)
+                } catch (e: IllegalStateException) {
+                    if (e.message?.contains("DRM", ignoreCase = true) == true) {
+                        return@withContext Result.failure(e)
+                    }
+                    null
+                }
                 if (hls != null && hls.variants.isNotEmpty()) {
                     return@withContext Result.success(buildHlsMetadata(hls, directInfo.url))
                 }

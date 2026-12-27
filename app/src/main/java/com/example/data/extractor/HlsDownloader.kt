@@ -82,6 +82,14 @@ object HlsDownloader {
         if (!text.trimStart().startsWith("#EXTM3U")) return@withContext null
 
         val lines = text.lineSequence().map { it.trim() }.toList()
+        for (line in lines) {
+            if (line.startsWith("#EXT-X-KEY:")) {
+                val method = METHOD_REGEX.find(line)?.groupValues?.getOrNull(1)?.uppercase(Locale.US) ?: "NONE"
+                if (method != "NONE" && method != "AES-128") {
+                    throw IllegalStateException("Stream uses DRM encryption ($method) and cannot be downloaded")
+                }
+            }
+        }
         val isMaster = lines.any { it.startsWith("#EXT-X-STREAM-INF") }
 
         val title = guessTitleFromUrl(url)
