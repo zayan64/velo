@@ -61,7 +61,15 @@ object UniversalDownloader {
         return ext in DIRECT_EXTENSIONS
     }
 
-    suspend fun probeDirectFile(rawUrl: String): DirectFileInfo? = withContext(Dispatchers.IO) {
+    private fun Request.Builder.browser(extra: Map<String, String>) = apply {
+        header("User-Agent", WebMediaExtractor.DESKTOP_USER_AGENT)
+        extra.forEach { (k, v) -> header(k, v) }
+    }
+
+    suspend fun probeDirectFile(
+        rawUrl: String,
+        headers: Map<String, String> = emptyMap(),
+    ): DirectFileInfo? = withContext(Dispatchers.IO) {
         val url = rawUrl.trim()
         if (!url.startsWith("http://", ignoreCase = true) && !url.startsWith("https://", ignoreCase = true)) {
             return@withContext null
@@ -72,7 +80,7 @@ object UniversalDownloader {
             val req = Request.Builder()
                 .url(url)
                 .head()
-                .header("User-Agent", "Velo/4.0 (Android)")
+                .browser(headers)
                 .build()
             probeClient.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) return@use null
@@ -97,7 +105,7 @@ object UniversalDownloader {
                 .url(url)
                 .get()
                 .header("Range", "bytes=0-0")
-                .header("User-Agent", "Velo/4.0 (Android)")
+                .browser(headers)
                 .build()
             probeClient.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful && resp.code != 206) return@use null
@@ -179,6 +187,7 @@ object UniversalDownloader {
         expectedSize: Long,
         supportsRanges: Boolean,
         connections: Int = 6,
+        headers: Map<String, String> = emptyMap(),
         onProgress: (downloadedBytes: Long, totalBytes: Long) -> Unit,
     ): File = withContext(Dispatchers.IO) {
         outputFile.parentFile?.mkdirs()
@@ -202,7 +211,7 @@ object UniversalDownloader {
                                 val req = Request.Builder()
                                     .url(url)
                                     .header("Range", "bytes=$start-$end")
-                                    .header("User-Agent", "Velo/4.0 (Android)")
+                                    .browser(headers)
                                     .build()
                                 httpClient.newCall(req).execute().use { resp ->
                                     if (resp.code != 206) {
@@ -239,7 +248,7 @@ object UniversalDownloader {
         // Fallback: single-stream OkHttp download
         val req = Request.Builder()
             .url(url)
-            .header("User-Agent", "Velo/4.0 (Android)")
+            .browser(headers)
             .build()
         httpClient.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) {

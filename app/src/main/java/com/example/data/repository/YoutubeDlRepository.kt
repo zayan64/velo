@@ -12,6 +12,7 @@ import com.example.data.extractor.UniversalDownloader
 import com.example.data.extractor.VeloError
 import com.example.data.extractor.VideoMetadata
 import com.example.data.extractor.VideoQualityOption
+import com.example.data.extractor.WebMediaExtractor
 import com.example.data.network.UrlNormalizer
 import com.example.data.network.VeloHttpClient
 import okhttp3.Request
@@ -233,7 +234,6 @@ class YoutubeDlRepository(private val appContext: Context) {
             if (hasDrmTag) {
                 return@withContext Result.failure(IllegalStateException(VeloError.DrmUnsupported.userMessage))
             }
-            return@withContext Result.failure(IllegalStateException("DASH (.mpd) manifests are not supported for direct download yet."))
         }
 
         val knownNewPipe = detectNewPipeService(url)
@@ -308,68 +308,19 @@ class YoutubeDlRepository(private val appContext: Context) {
         val errMsg = ytdlpErr?.message.orEmpty().lowercase(Locale.US)
         val typedError = VeloError.from(ytdlpErr?.message)
 
-        // Tier 4: Automatic background headless WebView sniffer when yt-dlp can't extract
-        // or Python hits DNS/network errors that Android WebView's stack can resolve.
-        val shouldSniff = typedError.allowBrowserScan && (
-            errMsg.contains("unsupported url") ||
-                errMsg.contains("no video formats") ||
-                errMsg.contains("unable to download webpage") ||
-                errMsg.contains("failed to resolve") ||
-                errMsg.contains("no address associated with hostname") ||
-                errMsg.contains("errno 7") ||
-                errMsg.contains("unknown host") ||
-                errMsg.contains("transporterror") ||
-                errMsg.contains("connection") ||
-                errMsg.contains("timed out")
-            )
-        if (shouldSniff) {
-            val sniffed = timed("sniffer") { HeadlessWebSniffer.sniff(appContext, url, timeoutMs = 12_000L) }
-            if (sniffed != null && sniffed.mediaUrls.isNotEmpty()) {
-                val primary = sniffed.mediaUrls.first()
-                if (HlsDownloader.looksLikeHlsUrl(primary)) {
-                    val hls = HlsDownloader.probeHls(primary, referer = sniffed.referer, cookie = sniffed.cookie.ifBlank { cookie })
-                    if (hls != null && hls.variants.isNotEmpty()) {
-                        return@withContext Result.success(
-                            buildHlsMetadata(hls, url).copy(
-                                title = sniffed.title.ifBlank { hls.title },
-                                uploader = "Auto-Detected • HLS",
-                            ),
-                        )
-                    }
+        // Tier 4: Automatic background web fallbacks (fast HTML extractor, then headless WebView sniffer)
+        if (typedError.allowBrowserScan) {
+            timed("web_html") { WebMediaExtractor.extractFromPage(url) }?.let { p ->
+                fromCandidates(url, p.title, p.mediaUrls, url, cookie)?.let { meta ->
+                    putCachedMetadata(url, referer, cookie, meta)
+                    return@withContext Result.success(meta)
                 }
-                val webOptions = sniffed.mediaUrls.take(6).mapIndexed { index, mediaUrl ->
-                    val ext = mediaUrl.substringBefore('?').substringBefore('#')
-                        .substringAfterLast('.', "MP4").uppercase(Locale.US).take(5)
-                    val isAudio = ext in setOf("MP3", "M4A", "OGG", "OPUS", "FLAC", "WAV", "AAC")
-                    val sniffHeaders = buildMap {
-                        val ref = sniffed.referer.ifBlank { referer.orEmpty() }
-                        val ck = sniffed.cookie.ifBlank { cookie.orEmpty() }
-                        if (ref.isNotBlank()) put("Referer", ref)
-                        if (ck.isNotBlank()) put("Cookie", ck)
-                    }
-                    VideoQualityOption(
-                        height = if (isAudio) 0 else (1080 - index).coerceAtLeast(360),
-                        label = if (isAudio) "Audio" else if (sniffed.mediaUrls.size == 1) ext else "Stream ${index + 1}",
-                        estimatedSizeBytes = 0L,
-                        formatSelector = if (isAudio) "web_audio_$index" else "web_video_$index",
-                        codecSummary = ext,
-                        videoUrl = mediaUrl,
-                        audioUrl = null,
-                        videoBytes = 0L,
-                        audioBytes = 0L,
-                        headers = sniffHeaders,
-                    )
+            }
+            timed("sniffer") { HeadlessWebSniffer.sniff(appContext, url, timeoutMs = 12_000L) }?.let { s ->
+                fromCandidates(url, s.title, s.mediaUrls, s.referer, s.cookie.ifBlank { cookie })?.let { meta ->
+                    putCachedMetadata(url, referer, cookie, meta)
+                    return@withContext Result.success(meta)
                 }
-                return@withContext Result.success(
-                    VideoMetadata(
-                        url = url,
-                        title = sniffed.title.ifBlank { "Web Media" },
-                        uploader = "Auto-Detected • Web",
-                        durationSeconds = 0L,
-                        thumbnailUrl = "",
-                        options = webOptions,
-                    ),
-                )
             }
         }
 
@@ -399,6 +350,8 @@ class YoutubeDlRepository(private val appContext: Context) {
             addOption("-J")
             addOption("--no-warnings")
             addOption("--no-playlist")
+            addOption("--playlist-items", "1")
+            addOption("--extractor-args", "generic:impersonate")
             addOption("--cache-dir", cacheDir.absolutePath)
             addOption("--socket-timeout", "15")
             addOption("--extractor-retries", "2")
@@ -414,7 +367,8 @@ class YoutubeDlRepository(private val appContext: Context) {
             if (rawOut.isBlank()) {
                 throw IllegalStateException("Empty response from yt-dlp")
             }
-            val json = JSONObject(rawOut)
+            val root = JSONObject(rawOut)
+            val json = root.optJSONArray("entries")?.optJSONObject(0) ?: root
             val title = json.str("title").ifBlank { "Media" }
             val extractor = json.str("extractor_key").ifBlank { "Web" }
             val rawUploader = json.str("uploader").ifBlank { json.str("channel") }
@@ -584,6 +538,28 @@ class YoutubeDlRepository(private val appContext: Context) {
             )
         }
 
+        if (options.isEmpty()) {
+            val videoExts = setOf("mp4", "webm", "mkv", "mov", "m4v", "flv", "ts", "unknown_video")
+            usable.lastOrNull {
+                it.str("vcodec") != "none" && it.str("ext").lowercase(Locale.US) in videoExts && it.str("format_id").isNotBlank()
+            }?.let { f ->
+                val size = FormatRules.sizeBytes(f, durationSec)
+                options.add(
+                    VideoQualityOption(
+                        height = 0,
+                        label = "Original",
+                        estimatedSizeBytes = size,
+                        formatSelector = "ytdlp_v:${f.str("format_id")}",
+                        codecSummary = f.str("ext").uppercase(Locale.US),
+                        videoUrl = sourceUrl,
+                        audioUrl = null,
+                        videoBytes = size,
+                        audioBytes = 0L,
+                    ),
+                )
+            }
+        }
+
         if (bestAudio != null && bestAudioId != null) {
             val ext = bestAudio.optString("ext").uppercase(Locale.US).ifBlank { "M4A" }
             val abr = bestAudio.optDouble("abr", 0.0).toInt()
@@ -604,6 +580,60 @@ class YoutubeDlRepository(private val appContext: Context) {
         }
 
         return options
+    }
+
+    private suspend fun fromCandidates(
+        pageUrl: String,
+        title: String,
+        urls: List<String>,
+        referer: String,
+        cookie: String?,
+    ): VideoMetadata? {
+        val first = urls.firstOrNull() ?: return null
+        val headers = buildMap {
+            if (referer.isNotBlank()) put("Referer", referer)
+            if (!cookie.isNullOrBlank()) put("Cookie", cookie)
+        }
+        val path = first.substringBefore('?').substringBefore('#').lowercase(Locale.US)
+        val manifest: VideoMetadata? = when {
+            HlsDownloader.looksLikeHlsUrl(first) -> try {
+                HlsDownloader.probeHls(first, referer, cookie)?.let { buildHlsMetadata(it, pageUrl) }
+            } catch (_: IllegalStateException) {
+                null // DRM
+            }
+            path.endsWith(".mpd") ->
+                resolveWithYtDlp(first, referer, cookie, allowAutoUpdate = false) {}.getOrNull()
+            else -> null
+        }
+        val result = manifest ?: run {
+            if (path.endsWith(".mpd") || HlsDownloader.looksLikeHlsUrl(first)) return null
+            VideoMetadata(
+                url = pageUrl,
+                title = title,
+                uploader = "Auto-Detected • Web",
+                durationSeconds = 0L,
+                thumbnailUrl = "",
+                options = urls.take(6).mapIndexed { i, u ->
+                    val ext = u.substringBefore('?').substringBefore('#').substringAfterLast('.', "MP4").uppercase(Locale.US).take(5)
+                    val audio = ext in setOf("MP3", "M4A", "OGG", "OPUS", "FLAC", "WAV", "AAC")
+                    VideoQualityOption(
+                        height = 0,
+                        label = if (audio) "Audio ${i + 1}" else "Stream ${i + 1}",
+                        estimatedSizeBytes = 0L,
+                        formatSelector = if (audio) "web_audio_$i" else "web_video_$i",
+                        codecSummary = ext,
+                        videoUrl = u,
+                        audioUrl = null,
+                        videoBytes = 0L,
+                        audioBytes = 0L,
+                    )
+                },
+            )
+        }
+        return result.copy(
+            title = title.ifBlank { result.title },
+            options = result.options.map { it.copy(headers = headers) },
+        )
     }
 
     private fun buildHlsMetadata(

@@ -26,7 +26,7 @@ object ExtractorUpdater {
 
     suspend fun update(
         context: Context,
-        channel: YoutubeDL.UpdateChannel = YoutubeDL.UpdateChannel.STABLE,
+        channel: YoutubeDL.UpdateChannel = YoutubeDL.UpdateChannel.NIGHTLY,
     ): YoutubeDL.UpdateStatus? = lock.withLock {
         withContext(Dispatchers.IO) {
             val binary = File(context.noBackupFilesDir, "youtubedl-android/yt-dlp/yt-dlp")
@@ -56,7 +56,7 @@ object ExtractorUpdater {
 
     suspend fun updateIfCooldownElapsed(
         context: Context,
-        channel: YoutubeDL.UpdateChannel = YoutubeDL.UpdateChannel.STABLE,
+        channel: YoutubeDL.UpdateChannel = YoutubeDL.UpdateChannel.NIGHTLY,
     ): Boolean {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val now = System.currentTimeMillis()

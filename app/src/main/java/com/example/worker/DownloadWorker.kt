@@ -101,7 +101,11 @@ class DownloadWorker(
 
         try {
             if (strategy is DownloadStrategy.DirectFile || strategy is DownloadStrategy.WebMedia) {
-                val directInfo = UniversalDownloader.probeDirectFile(streamVideoUrl)
+                val headers = buildMap {
+                    referer?.takeIf { it.isNotBlank() }?.let { put("Referer", it) }
+                    cookie?.takeIf { it.isNotBlank() }?.let { put("Cookie", it) }
+                }
+                val directInfo = UniversalDownloader.probeDirectFile(streamVideoUrl, headers = headers)
                 val targetName = directInfo?.fileName ?: title
                 val mimeType = directInfo?.mimeType ?: "application/octet-stream"
                 val expectedSize = directInfo?.contentLength ?: estimatedSizeBytes
@@ -115,6 +119,7 @@ class DownloadWorker(
                     expectedSize = expectedSize,
                     supportsRanges = supportsRanges,
                     connections = 6,
+                    headers = headers,
                 ) { done, total ->
                     val now = System.currentTimeMillis()
                     if (now - lastDirectEmit >= 200L || (total > 0L && done >= total)) {
@@ -342,6 +347,8 @@ class DownloadWorker(
                 val request = YoutubeDLRequest(videoUrl).apply {
                     addOption("-f", ytdlpSelector)
                     addOption("--no-playlist")
+                    addOption("--playlist-items", "1")
+                    addOption("--extractor-args", "generic:impersonate")
                     addOption("--no-mtime")
                     addOption("--newline")
                     addOption("--cache-dir", ytdlpCacheDir.absolutePath)

@@ -25,7 +25,7 @@ data class HeadlessSniffResult(
 
 object HeadlessWebSniffer {
     private val SNIFF_EXTS = setOf(
-        "m3u8", "mp4", "webm", "mkv", "mov", "mp3", "m4a", "aac", "ogg", "opus", "flac", "wav",
+        "m3u8", "mpd", "mp4", "webm", "mkv", "mov", "mp3", "m4a", "aac", "ogg", "opus", "flac", "wav",
         "pdf", "zip", "rar", "7z", "apk", "epub",
     )
 
