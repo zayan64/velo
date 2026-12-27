@@ -20,7 +20,9 @@ import com.example.VeloApp
 import android.webkit.MimeTypeMap
 import com.example.data.extractor.NewPipeDownloader
 import com.example.data.extractor.DownloadStrategy
+import android.net.Uri
 import com.example.data.extractor.HlsDownloader
+import com.example.data.extractor.ProtocolDownloaders
 import com.example.data.extractor.UniversalDownloader
 import com.yausername.youtubedl_android.YoutubeDL
 import com.yausername.youtubedl_android.YoutubeDLRequest
@@ -100,6 +102,136 @@ class DownloadWorker(
         val strategy = DownloadStrategy.fromSelector(formatSelector, streamVideoUrl)
 
         try {
+            if (strategy is DownloadStrategy.DataUri ||
+                strategy is DownloadStrategy.ContentUri ||
+                strategy is DownloadStrategy.Ftp ||
+                strategy is DownloadStrategy.Sftp ||
+                strategy is DownloadStrategy.Rtmp ||
+                strategy is DownloadStrategy.Torrent ||
+                strategy is DownloadStrategy.UdpRtp
+            ) {
+                var lastProtoEmit = 0L
+                val emitProto: (Long, Long, String) -> Unit = { done, total, speedText ->
+                    val now = System.currentTimeMillis()
+                    if (now - lastProtoEmit >= 250L || (total > 0L && done >= total)) {
+                        lastProtoEmit = now
+                        val pct = if (total > 0L) ((done.toDouble() / total.toDouble()) * 100.0).toFloat().coerceIn(0f, 100f) else 0f
+                        DownloadProgressBus.update(
+                            LiveDownloadProgress(
+                                workId = processId,
+                                progressPercent = pct,
+                                downloadedMb = bytesToMb(done),
+                                totalMb = bytesToMb(total),
+                                speed = speedText,
+                                stage = STAGE_DOWNLOADING,
+                            ),
+                        )
+                        if (now - lastNotificationUpdateMs >= 450L) {
+                            lastNotificationUpdateMs = now
+                            setProgressAsync(
+                                workDataOf(
+                                    "meta_title" to title,
+                                    "meta_quality" to qualityLabel,
+                                    KEY_PROGRESS_PERCENT to pct,
+                                    KEY_DOWNLOADED_MB to bytesToMb(done),
+                                    KEY_TOTAL_MB to bytesToMb(total),
+                                    KEY_SPEED to speedText,
+                                    KEY_STAGE to STAGE_DOWNLOADING,
+                                ),
+                            )
+                            notificationManager.notify(
+                                notificationId,
+                                createForegroundInfo(
+                                    title = title,
+                                    percent = pct.toInt(),
+                                    indeterminate = total <= 0L,
+                                    statusText = buildNotificationProgressText(pct.toInt(), bytesToMb(done), bytesToMb(total), speedText),
+                                ).notification,
+                            )
+                        }
+                    }
+                }
+
+                val saved: SavedMediaResult = when (strategy) {
+                    is DownloadStrategy.DataUri -> {
+                        val (file, name, mime) = ProtocolDownloaders.decodeDataUri(streamVideoUrl, tempDir)
+                        MediaStoreSaver.saveAnyFileToDownloads(applicationContext, file, name, mime)
+                    }
+                    is DownloadStrategy.ContentUri -> {
+                        ProtocolDownloaders.copyContentUriToDownloads(applicationContext, Uri.parse(streamVideoUrl), tempDir) { d, t ->
+                            emitProto(d, t, "")
+                        }
+                    }
+                    is DownloadStrategy.Ftp -> {
+                        val name = ProtocolDownloaders.fileNameFromUri(streamVideoUrl, safeBaseName)
+                        val out = File(tempDir, MediaStoreSaver.sanitizeFilename(name))
+                        val f = ProtocolDownloaders.downloadFtp(streamVideoUrl, out) { d, t -> emitProto(d, t, "FTP") }
+                        MediaStoreSaver.saveAnyFileToDownloads(applicationContext, f, name, ProtocolDownloaders.guessMimeType(name))
+                    }
+                    is DownloadStrategy.Sftp -> {
+                        val name = ProtocolDownloaders.fileNameFromUri(streamVideoUrl, safeBaseName)
+                        val out = File(tempDir, MediaStoreSaver.sanitizeFilename(name))
+                        val f = ProtocolDownloaders.downloadSftp(applicationContext, streamVideoUrl, out) { d, t -> emitProto(d, t, "SFTP") }
+                        MediaStoreSaver.saveAnyFileToDownloads(applicationContext, f, name, ProtocolDownloaders.guessMimeType(name))
+                    }
+                    is DownloadStrategy.Rtmp -> {
+                        val name = "${safeBaseName}.flv"
+                        val out = File(tempDir, name)
+                        val f = ProtocolDownloaders.downloadRtmp(streamVideoUrl, out) { d, t -> emitProto(d, t, "RTMP") }
+                        MediaStoreSaver.saveAnyFileToDownloads(applicationContext, f, name, "video/x-flv")
+                    }
+                    is DownloadStrategy.UdpRtp -> {
+                        val name = "${safeBaseName}.ts"
+                        val out = File(tempDir, name)
+                        val f = ProtocolDownloaders.downloadUdpOrRtp(streamVideoUrl, out) { d, t -> emitProto(d, t, "LIVE") }
+                        MediaStoreSaver.saveAnyFileToDownloads(applicationContext, f, name, "video/mp2t")
+                    }
+                    is DownloadStrategy.Torrent -> {
+                        val torrentTemp = File(tempDir, "torrent").apply { mkdirs() }
+                        val downloaded = if (streamVideoUrl.startsWith("http://", true) || streamVideoUrl.startsWith("https://", true)) {
+                            val tFile = File(tempDir, "meta.torrent")
+                            UniversalDownloader.downloadDirectFileParallel(streamVideoUrl, tFile, 0L, false, 1) { _, _ -> }
+                            ProtocolDownloaders.downloadTorrent(streamVideoUrl, torrentTemp, torrentFile = tFile) { d, t, bps ->
+                                val speed = if (bps > 0) String.format(Locale.US, "%.1f MB/s", bps / (1024.0 * 1024.0)) else "P2P"
+                                emitProto(d, t, speed)
+                            }
+                        } else {
+                            ProtocolDownloaders.downloadTorrent(streamVideoUrl, torrentTemp) { d, t, bps ->
+                                val speed = if (bps > 0) String.format(Locale.US, "%.1f MB/s", bps / (1024.0 * 1024.0)) else "P2P"
+                                emitProto(d, t, speed)
+                            }
+                        }
+                        MediaStoreSaver.saveAnyFileToDownloads(
+                            applicationContext,
+                            downloaded,
+                            downloaded.name,
+                            ProtocolDownloaders.guessMimeType(downloaded.name),
+                        )
+                    }
+                    else -> error("Unhandled protocol strategy: $strategy")
+                }
+
+                app.historyRepository.insert(
+                    DownloadHistoryEntity(
+                        videoUrl = videoUrl,
+                        title = title,
+                        thumbnailUrl = thumbnailUrl,
+                        qualityLabel = qualityLabel,
+                        filePath = saved.displayPath,
+                        contentUri = saved.contentUri,
+                        fileSizeBytes = saved.fileSizeBytes,
+                        status = DownloadStatus.COMPLETED,
+                    ),
+                )
+                return@withContext Result.success(
+                    workDataOf(
+                        KEY_RESULT_FILE_PATH to saved.displayPath,
+                        KEY_RESULT_CONTENT_URI to saved.contentUri,
+                        KEY_RESULT_FILE_SIZE to saved.fileSizeBytes,
+                    ),
+                )
+            }
+
             if (strategy is DownloadStrategy.DirectFile || strategy is DownloadStrategy.WebMedia) {
                 val headers = buildMap {
                     referer?.takeIf { it.isNotBlank() }?.let { put("Referer", it) }

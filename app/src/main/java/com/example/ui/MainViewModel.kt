@@ -16,6 +16,7 @@ import androidx.work.WorkManager
 import androidx.work.workDataOf
 import com.example.R
 import com.example.VeloApp
+import com.example.data.extractor.LinkRouter
 import com.example.data.extractor.VideoMetadata
 import com.example.data.extractor.VideoQualityOption
 import com.example.data.local.DownloadHistoryEntity
@@ -80,7 +81,8 @@ data class DownloaderUiState(
                         it.formatSelector.startsWith("av1_") ||
                         it.formatSelector.startsWith("ytdlp_v:") ||
                         it.formatSelector.startsWith("hls_") ||
-                        it.formatSelector.startsWith("web_video_")
+                        it.formatSelector.startsWith("web_video_") ||
+                        it.formatSelector.startsWith("proto_")
                 }
                 ?: metadata.options.firstOrNull()
         }
@@ -137,7 +139,12 @@ class MainViewModel(
     }
 
     fun handleSharedUrl(sharedText: String) {
-        val extracted = UrlNormalizer.extract(sharedText)?.toString() ?: extractUrlFromText(sharedText) ?: return
+        val routed = LinkRouter.route(sharedText.trim()) ?: return
+        val extracted = if (LinkRouter.isSpecialScheme(routed)) {
+            routed
+        } else {
+            UrlNormalizer.extract(routed)?.toString() ?: extractUrlFromText(routed) ?: return
+        }
         _uiState.update { it.copy(urlInput = extracted) }
         fetchVideo(extracted)
     }
@@ -285,13 +292,18 @@ class MainViewModel(
             META_QUALITY to option.label,
         )
 
+        val needsNetwork = option.formatSelector != "proto_data" && option.formatSelector != "proto_content"
         val request = OneTimeWorkRequestBuilder<DownloadWorker>()
             .setInputData(inputData)
-            .setConstraints(
-                Constraints.Builder()
-                    .setRequiredNetworkType(NetworkType.CONNECTED)
-                    .build(),
-            )
+            .apply {
+                if (needsNetwork) {
+                    setConstraints(
+                        Constraints.Builder()
+                            .setRequiredNetworkType(NetworkType.CONNECTED)
+                            .build(),
+                    )
+                }
+            }
             .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
             .addTag(TAG_ACTIVE_DOWNLOAD)
             .build()

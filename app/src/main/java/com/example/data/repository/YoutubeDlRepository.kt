@@ -12,6 +12,8 @@ import com.example.data.extractor.UniversalDownloader
 import com.example.data.extractor.VeloError
 import com.example.data.extractor.VideoMetadata
 import com.example.data.extractor.VideoQualityOption
+import com.example.data.extractor.LinkRouter
+import com.example.data.extractor.ProtocolDownloaders
 import com.example.data.extractor.WebMediaExtractor
 import com.example.data.network.UrlNormalizer
 import com.example.data.network.VeloHttpClient
@@ -177,17 +179,60 @@ class YoutubeDlRepository(private val appContext: Context) {
         cookie: String? = null,
         forceRefresh: Boolean = false,
         onUpdatingExtractor: () -> Unit = {},
+    ): Result<VideoMetadata> = fetchVideoMetadataInternal(
+        rawUrl = rawUrl,
+        referer = referer,
+        cookie = cookie,
+        forceRefresh = forceRefresh,
+        pointerHop = 0,
+        onUpdatingExtractor = onUpdatingExtractor,
+    )
+
+    private suspend fun fetchVideoMetadataInternal(
+        rawUrl: String,
+        referer: String? = null,
+        cookie: String? = null,
+        forceRefresh: Boolean = false,
+        pointerHop: Int = 0,
+        onUpdatingExtractor: () -> Unit = {},
     ): Result<VideoMetadata> = withContext(Dispatchers.IO) {
-        // Tier 0: Extract, sanitize, and expand shorteners / youtu.be links
-        val extracted = UrlNormalizer.extract(rawUrl)
+        val routedRaw = LinkRouter.route(rawUrl)
+            ?: return@withContext Result.failure(IllegalArgumentException("Link has no supported http/https fallback URL"))
+
+        // Tier 0a: Special non-HTTP schemes (instant metadata, no yt-dlp spin-up)
+        buildSpecialSchemeMetadata(routedRaw)?.let { return@withContext it }
+
+        // Tier 0b: Extract, sanitize, and expand shorteners / youtu.be links
+        val extracted = UrlNormalizer.extract(routedRaw)
         val url = if (extracted != null) {
             UrlNormalizer.resolve(extracted).toString()
         } else {
-            val trimmed = rawUrl.trim()
+            val trimmed = routedRaw.trim()
             if (!trimmed.startsWith("http://", ignoreCase = true) && !trimmed.startsWith("https://", ignoreCase = true)) {
-                return@withContext Result.failure(IllegalArgumentException("Enter a valid http/https link"))
+                return@withContext Result.failure(IllegalArgumentException("Enter a valid http/https or supported protocol link"))
             }
             trimmed
+        }
+
+        // Pointer files (.m3u, .pls, .asx, .wpl) — strictly 1 hop
+        if (pointerHop == 0 && LinkRouter.looksLikePointerFile(url)) {
+            val text = runCatching {
+                val req = Request.Builder().url(url).get().build()
+                VeloHttpClient.base.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) null else resp.body?.string()
+                }
+            }.getOrNull()
+            val nextUrl = text?.let { LinkRouter.extractFirstPointerUrl(it) }
+            if (nextUrl != null) {
+                return@withContext fetchVideoMetadataInternal(
+                    rawUrl = nextUrl,
+                    referer = url,
+                    cookie = cookie,
+                    forceRefresh = forceRefresh,
+                    pointerHop = 1,
+                    onUpdatingExtractor = onUpdatingExtractor,
+                )
+            }
         }
 
         if (!forceRefresh) {
@@ -237,7 +282,8 @@ class YoutubeDlRepository(private val appContext: Context) {
         }
 
         val knownNewPipe = detectNewPipeService(url)
-        val directInfo = if (knownNewPipe == null && !isKnownSocialPageHost(url)) timed("direct_probe") { UniversalDownloader.probeDirectFile(url) } else null
+        val skipDirectProbe = knownNewPipe != null || isKnownSocialPageHost(url) || LinkRouter.looksLikeYtDlpOnlyManifest(url)
+        val directInfo = if (!skipDirectProbe) timed("direct_probe") { UniversalDownloader.probeDirectFile(url) } else null
         if (directInfo != null) {
             if (directInfo.mimeType.contains("mpegurl", ignoreCase = true) ||
                 HlsDownloader.looksLikeHlsUrl(directInfo.url)
@@ -634,6 +680,116 @@ class YoutubeDlRepository(private val appContext: Context) {
             title = title.ifBlank { result.title },
             options = result.options.map { it.copy(headers = headers) },
         )
+    }
+
+
+    private fun buildSpecialSchemeMetadata(raw: String): Result<VideoMetadata>? {
+        val url = raw.trim()
+        return when {
+            LinkRouter.isFileUri(url) -> Result.failure(
+                IllegalArgumentException("Use the system file picker or Share to copy local file:// items"),
+            )
+            LinkRouter.isDataUri(url) -> Result.success(
+                singleProtoMeta(url, "Embedded Data", "DATA", "proto_data", "DATA"),
+            )
+            LinkRouter.isContentUri(url) -> Result.success(
+                singleProtoMeta(url, "Shared File", "CONTENT", "proto_content", "LOCAL"),
+            )
+            LinkRouter.isFtpUrl(url) -> {
+                val name = ProtocolDownloaders.fileNameFromUri(url, "FTP File")
+                val ext = name.substringAfterLast('.', "FILE").uppercase(Locale.US).take(6)
+                Result.success(singleProtoMeta(url, name, "FTP", "proto_ftp", ext))
+            }
+            LinkRouter.isSftpUrl(url) -> {
+                val name = ProtocolDownloaders.fileNameFromUri(url, "SFTP File")
+                val ext = name.substringAfterLast('.', "FILE").uppercase(Locale.US).take(6)
+                Result.success(singleProtoMeta(url, name, "SFTP", "proto_sftp", ext))
+            }
+            LinkRouter.isRtmpUrl(url) -> {
+                val name = ProtocolDownloaders.fileNameFromUri(url, "RTMP Stream")
+                Result.success(singleProtoMeta(url, name, "RTMP Live", "proto_rtmp", "FLV"))
+            }
+            LinkRouter.isMagnetOrTorrent(url) -> {
+                val name = url.substringAfter("dn=", "").substringBefore('&')
+                    .takeIf { it.isNotBlank() }
+                    ?.let { runCatching { java.net.URLDecoder.decode(it, "UTF-8") }.getOrDefault(it) }
+                    ?: ProtocolDownloaders.fileNameFromUri(url, "Torrent Download")
+                Result.success(singleProtoMeta(url, name, "BitTorrent (uploads while downloading)", "proto_torrent", "P2P"))
+            }
+            LinkRouter.isUdpOrRtpUrl(url) -> {
+                val scheme = url.substringBefore("://").uppercase(Locale.US)
+                Result.success(singleProtoMeta(url, "$scheme Live Stream", scheme, "proto_udp", "TS"))
+            }
+            else -> null
+        }
+    }
+
+    private fun singleProtoMeta(
+        url: String,
+        title: String,
+        uploader: String,
+        selector: String,
+        badge: String,
+    ): VideoMetadata = VideoMetadata(
+        url = url,
+        title = title,
+        uploader = uploader,
+        durationSeconds = 0L,
+        thumbnailUrl = "",
+        options = listOf(
+            VideoQualityOption(
+                height = 0,
+                label = badge,
+                estimatedSizeBytes = 0L,
+                formatSelector = selector,
+                codecSummary = badge,
+                videoUrl = url,
+                audioUrl = null,
+                videoBytes = 0L,
+                audioBytes = 0L,
+            ),
+        ),
+    )
+
+    data class PlaylistEntry(
+        val title: String,
+        val url: String,
+        val durationSeconds: Long,
+    )
+
+    suspend fun fetchPlaylistEntries(rawUrl: String): Result<List<PlaylistEntry>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val request = YoutubeDLRequest(rawUrl.trim()).apply {
+                addOption("--flat-playlist")
+                addOption("-J")
+                addOption("--no-warnings")
+                addOption("--socket-timeout", "15")
+            }
+            val rawOut = cancelling(request::cancel) {
+                YoutubeDL.getInstance().execute(request).out.orEmpty()
+            }
+            val root = JSONObject(rawOut)
+            val entries = root.optJSONArray("entries") ?: return@runCatching emptyList()
+            buildList {
+                for (i in 0 until entries.length()) {
+                    val obj = entries.optJSONObject(i) ?: continue
+                    val entryUrl = obj.str("url").ifBlank { obj.str("webpage_url") }
+                    if (entryUrl.isBlank()) continue
+                    val fullUrl = if (entryUrl.startsWith("http://", true) || entryUrl.startsWith("https://", true)) {
+                        entryUrl
+                    } else {
+                        "https://www.youtube.com/watch?v=$entryUrl"
+                    }
+                    add(
+                        PlaylistEntry(
+                            title = obj.str("title").ifBlank { "Item ${i + 1}" },
+                            url = fullUrl,
+                            durationSeconds = obj.optLong("duration", 0L),
+                        ),
+                    )
+                }
+            }
+        }
     }
 
     private fun buildHlsMetadata(
