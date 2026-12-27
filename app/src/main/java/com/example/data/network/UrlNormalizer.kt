@@ -1,6 +1,5 @@
 package com.example.data.network
 
-import com.example.data.extractor.LinkRouter
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl
@@ -24,8 +23,7 @@ object UrlNormalizer {
         .build()
 
     fun extract(text: String): HttpUrl? {
-        val routed = LinkRouter.route(text) ?: return null
-        var u = WEB.find(NON_WEB.replace(routed, " "))?.value ?: return null
+        var u = WEB.find(NON_WEB.replace(text, " "))?.value ?: return null
         while (u.isNotEmpty() && u.last() in TRAILING) {
             if (u.last() == ')' && u.count { it == '(' } >= u.count { it == ')' }) break
             u = u.dropLast(1)

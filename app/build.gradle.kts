@@ -16,8 +16,8 @@ android {
     applicationId = "com.aistudio.velodownloader.k9m4px"
     minSdk = 24
     targetSdk = 36
-    versionCode = 53
-    versionName = "8.6.0"
+    versionCode = 52
+    versionName = "8.5.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -75,14 +75,6 @@ android {
       pickFirsts += setOf("**/libpython.so", "**/libpython.zip.so", "**/libqjs.so")
       keepDebugSymbols += "**/*.so"
       excludes += setOf("**/libpy__test*.so", "**/libpy__xx*.so", "**/libpy_xx*.so")
-    }
-    resources {
-      excludes += setOf(
-        "META-INF/versions/**",
-        "META-INF/DEPENDENCIES",
-        "META-INF/LICENSE.md",
-        "META-INF/NOTICE.md",
-      )
     }
   }
   testOptions { unitTests { isIncludeAndroidResources = true } }
@@ -146,12 +138,6 @@ dependencies {
   implementation("androidx.media3:media3-datasource:1.5.1")
   implementation("androidx.media3:media3-datasource-okhttp:1.5.1")
   implementation("androidx.media3:media3-database:1.5.1")
-  implementation("androidx.media3:media3-datasource-rtmp:1.5.1")
-  implementation("commons-net:commons-net:3.13.0")
-  implementation("com.hierynomus:sshj:0.41.2")
-  implementation("com.github.junrar:junrar:8.1.2")
-  implementation("org.libtorrent4j:libtorrent4j:2.1.0-38")
-  implementation("org.libtorrent4j:libtorrent4j-android-arm64:2.1.0-38")
   implementation(libs.okhttp)
   // implementation(libs.converter.moshi)
   // implementation(libs.firebase.ai)
