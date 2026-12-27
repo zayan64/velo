@@ -51,6 +51,7 @@ object HlsDownloader {
     private val URI_ATTR_REGEX = Regex("""URI="([^"]+)"""")
     private val METHOD_REGEX = Regex("""METHOD=([A-Z0-9-]+)""", RegexOption.IGNORE_CASE)
     private val IV_REGEX = Regex("""IV=0x([0-9a-fA-F]+)""")
+    private val BYTERANGE_REGEX = Regex("""#EXT-X-BYTERANGE:(\d+)(?:@(\d+))?""", RegexOption.IGNORE_CASE)
 
     private val httpClient = VeloHttpClient.base.newBuilder()
         .connectTimeout(15, TimeUnit.SECONDS)
@@ -70,7 +71,7 @@ object HlsDownloader {
         cookie: String? = null,
     ): HlsProbeResult? = withContext(Dispatchers.IO) {
         val url = rawUrl.trim()
-        val text = fetchText(url, referer, cookie) ?: return@withContext null
+        val (text, finalUrl) = fetchTextWithUrl(url, referer, cookie) ?: return@withContext null
         if (!text.trimStart().startsWith("#EXTM3U")) return@withContext null
 
         val lines = text.lineSequence().map { it.trim() }.toList()
@@ -81,12 +82,12 @@ object HlsDownloader {
             val dur = parsePlaylistDurationSeconds(lines)
             val estBw = 2_500_000L
             return@withContext HlsProbeResult(
-                masterUrl = url,
+                masterUrl = finalUrl,
                 title = title,
                 durationSeconds = dur,
                 variants = listOf(
                     HlsVariant(
-                        url = url,
+                        url = finalUrl,
                         height = 0,
                         width = 0,
                         bandwidth = estBw,
@@ -105,7 +106,7 @@ object HlsDownloader {
                 val attrs = line.substringAfter(':')
                 val nextUrl = lines.drop(i + 1).firstOrNull { it.isNotBlank() && !it.startsWith('#') }
                 if (!nextUrl.isNullOrBlank()) {
-                    val resolved = resolveUrl(url, nextUrl)
+                    val resolved = resolveUrl(finalUrl, nextUrl)
                     val resMatch = RES_REGEX.find(attrs)
                     val width = resMatch?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
                     val height = resMatch?.groupValues?.getOrNull(2)?.toIntOrNull() ?: 0
@@ -129,11 +130,13 @@ object HlsDownloader {
 
         if (variants.isEmpty()) return@withContext null
 
-        // Deduplicate by height keeping the highest bandwidth stream per resolution
+        // Deduplicate by height keeping the smallest positive-bandwidth stream per resolution
         val deduped = variants
             .groupBy { it.height }
             .values
-            .mapNotNull { group -> group.maxByOrNull { it.bandwidth } }
+            .mapNotNull { group ->
+                group.minByOrNull { if (it.bandwidth > 0L) it.bandwidth else Long.MAX_VALUE }
+            }
             .sortedByDescending { if (it.height > 0) it.height else (it.bandwidth / 1000L).toInt() }
 
         // Probe duration from one variant playlist for size estimation
@@ -143,7 +146,7 @@ object HlsDownloader {
         }.getOrDefault(0L)
 
         HlsProbeResult(
-            masterUrl = url,
+            masterUrl = finalUrl,
             title = title,
             durationSeconds = sampleDur,
             variants = deduped,
@@ -156,6 +159,7 @@ object HlsDownloader {
         val sequenceNumber: Long,
         val keyUrl: String?,
         val keyIv: ByteArray?,
+        val byteRangeHeader: String? = null,
     )
 
     suspend fun downloadHlsStream(
@@ -167,7 +171,7 @@ object HlsDownloader {
         concurrency: Int = 6,
         onProgress: (downloadedBytes: Long, percent: Float) -> Unit,
     ): File = withContext(Dispatchers.IO) {
-        val text = fetchText(playlistUrl, referer, cookie)
+        val (text, finalPlaylistUrl) = fetchTextWithUrl(playlistUrl, referer, cookie)
             ?: throw IOException("Failed to fetch HLS playlist")
         val lines = text.lineSequence().map { it.trim() }.toList()
         if (lines.none { it.startsWith("#EXTM3U") }) {
@@ -179,6 +183,8 @@ object HlsDownloader {
         var currentKeyMethod = "NONE"
         var currentKeyUrl: String? = null
         var currentKeyIv: ByteArray? = null
+        var nextByteRangeOffset = 0L
+        var pendingRangeHeader: String? = null
         val segments = mutableListOf<HlsSegment>()
 
         for (line in lines) {
@@ -187,10 +193,21 @@ object HlsDownloader {
                     mediaSeq = line.substringAfter(':').trim().toLongOrNull() ?: 0L
                 }
 
+                line.startsWith("#EXT-X-BYTERANGE:") -> {
+                    val m = BYTERANGE_REGEX.find(line)
+                    val len = m?.groupValues?.getOrNull(1)?.toLongOrNull()
+                    if (len != null && len > 0L) {
+                        val start = m.groupValues.getOrNull(2)?.toLongOrNull() ?: nextByteRangeOffset
+                        val end = start + len - 1L
+                        pendingRangeHeader = "bytes=$start-$end"
+                        nextByteRangeOffset = end + 1L
+                    }
+                }
+
                 line.startsWith("#EXT-X-MAP:") -> {
                     val uri = URI_ATTR_REGEX.find(line)?.groupValues?.getOrNull(1)
                     if (!uri.isNullOrBlank()) {
-                        initMapUrl = resolveUrl(playlistUrl, uri)
+                        initMapUrl = resolveUrl(finalPlaylistUrl, uri)
                     }
                 }
 
@@ -204,7 +221,7 @@ object HlsDownloader {
                         }
                         "AES-128" -> {
                             val keyUri = URI_ATTR_REGEX.find(line)?.groupValues?.getOrNull(1)
-                            currentKeyUrl = keyUri?.let { resolveUrl(playlistUrl, it) }
+                            currentKeyUrl = keyUri?.let { resolveUrl(finalPlaylistUrl, it) }
                             val ivHex = IV_REGEX.find(line)?.groupValues?.getOrNull(1)
                             currentKeyIv = ivHex?.let { hexToBytes(it) }
                         }
@@ -215,7 +232,7 @@ object HlsDownloader {
                 }
 
                 line.isNotBlank() && !line.startsWith('#') -> {
-                    val segUrl = resolveUrl(playlistUrl, line)
+                    val segUrl = resolveUrl(finalPlaylistUrl, line)
                     segments.add(
                         HlsSegment(
                             index = segments.size,
@@ -223,8 +240,10 @@ object HlsDownloader {
                             sequenceNumber = mediaSeq + segments.size,
                             keyUrl = if (currentKeyMethod == "AES-128") currentKeyUrl else null,
                             keyIv = if (currentKeyMethod == "AES-128") currentKeyIv else null,
+                            byteRangeHeader = pendingRangeHeader,
                         ),
                     )
+                    pendingRangeHeader = null
                 }
             }
         }
@@ -263,7 +282,7 @@ object HlsDownloader {
                             keyCache[it] ?: throw IOException("Missing AES-128 key for segment ${seg.index}")
                         }
                         val iv = if (keyBytes != null) seg.keyIv ?: sequenceToIv(seg.sequenceNumber) else null
-                        val written = downloadSegmentToFile(seg.url, partFile, referer, cookie, keyBytes, iv)
+                        val written = downloadSegmentToFile(seg.url, partFile, referer, cookie, keyBytes, iv, seg.byteRangeHeader)
                             ?: throw IOException("Failed to download segment ${seg.index + 1}/$totalSegments")
                         val doneCount = completedCount.incrementAndGet()
                         val bytesNow = totalBytes.addAndGet(written)
@@ -279,6 +298,7 @@ object HlsDownloader {
             if (initBytes != null) out.write(initBytes)
             val buf = ByteArray(64 * 1024)
             for (i in 0 until totalSegments) {
+                coroutineContext.ensureActive()
                 val partFile = File(segDir, String.format(Locale.US, "seg_%06d.bin", i))
                 partFile.inputStream().use { input ->
                     while (true) {
@@ -340,7 +360,10 @@ object HlsDownloader {
         return if (seg.isNotBlank() && seg.length > 2) seg else "HLS Stream"
     }
 
-    private fun fetchText(url: String, referer: String?, cookie: String?): String? {
+    private fun fetchText(url: String, referer: String?, cookie: String?): String? =
+        fetchTextWithUrl(url, referer, cookie)?.first
+
+    private fun fetchTextWithUrl(url: String, referer: String?, cookie: String?): Pair<String, String>? {
         return runCatching {
             val builder = Request.Builder()
                 .url(url)
@@ -349,7 +372,8 @@ object HlsDownloader {
             if (!cookie.isNullOrBlank()) builder.header("Cookie", cookie)
             httpClient.newCall(builder.build()).execute().use { resp ->
                 if (!resp.isSuccessful) return@use null
-                resp.body?.string()
+                val body = resp.body?.string() ?: return@use null
+                body to resp.request.url.toString()
             }
         }.getOrNull()
     }
@@ -361,6 +385,7 @@ object HlsDownloader {
         cookie: String?,
         keyBytes: ByteArray?,
         iv: ByteArray?,
+        byteRangeHeader: String? = null,
     ): Long? {
         repeat(3) { attempt ->
             val res = runCatching {
@@ -369,6 +394,7 @@ object HlsDownloader {
                     .header("User-Agent", WebMediaExtractor.MOBILE_USER_AGENT)
                 if (!referer.isNullOrBlank()) builder.header("Referer", referer)
                 if (!cookie.isNullOrBlank()) builder.header("Cookie", cookie)
+                if (!byteRangeHeader.isNullOrBlank()) builder.header("Range", byteRangeHeader)
                 httpClient.newCall(builder.build()).execute().use { resp ->
                     if (!resp.isSuccessful) return@use null
                     val body = resp.body ?: return@use null

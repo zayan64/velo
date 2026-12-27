@@ -10,6 +10,8 @@ import com.example.data.extractor.UniversalDownloader
 import com.example.data.extractor.VeloError
 import com.example.data.extractor.VideoMetadata
 import com.example.data.extractor.VideoQualityOption
+import com.example.data.network.UrlNormalizer
+import com.example.data.network.cancelling
 import com.yausername.youtubedl_android.YoutubeDL
 import com.yausername.youtubedl_android.YoutubeDLRequest
 import kotlinx.coroutines.CancellationException
@@ -28,6 +30,12 @@ import kotlin.math.abs
 class NeedsBrowserScanException(message: String) : Exception(message)
 
 class YoutubeDlRepository(private val appContext: Context) {
+
+    private fun JSONObject.str(key: String): String {
+        if (isNull(key)) return ""
+        val v = optString(key, "")
+        return if (v == "null") "" else v
+    }
 
     private object FormatRules {
         private val ladder = listOf(144, 240, 360, 480, 720, 1080, 1440, 2160, 4320)
@@ -64,14 +72,21 @@ class YoutubeDlRepository(private val appContext: Context) {
             return proto != "mhtml" && drm != "true" && drm != "maybe"
         }
 
-        // Original audio first (highest language_preference), then M4A, then bitrate
-        fun bestAudio(audio: List<JSONObject>): JSONObject? = audio.maxWithOrNull(
-            compareBy<JSONObject>(
-                { it.optInt("language_preference", -1) },
-                { if (it.optString("ext").equals("m4a", ignoreCase = true)) 1 else 0 },
-                { it.optDouble("abr", it.optDouble("tbr", 0.0)) },
-            ),
-        )
+        // Original audio first (excluding dubbed/descriptive notes when alternatives exist), then M4A, then bitrate
+        fun bestAudio(audio: List<JSONObject>): JSONObject? {
+            val nonDubbed = audio.filter { f ->
+                val note = f.optString("format_note", "").lowercase(Locale.US)
+                !note.contains("dubbed") && !note.contains("descriptive") && !note.contains("audio description")
+            }
+            val pool = if (nonDubbed.isNotEmpty()) nonDubbed else audio
+            return pool.maxWithOrNull(
+                compareBy<JSONObject>(
+                    { it.optInt("language_preference", -1) },
+                    { if (it.optString("ext").equals("m4a", ignoreCase = true)) 1 else 0 },
+                    { it.optDouble("abr", it.optDouble("tbr", 0.0)) },
+                ),
+            )
+        }
     }
 
     suspend fun fetchVideoMetadata(
@@ -80,10 +95,16 @@ class YoutubeDlRepository(private val appContext: Context) {
         cookie: String? = null,
         onUpdatingExtractor: () -> Unit = {},
     ): Result<VideoMetadata> = withContext(Dispatchers.IO) {
-        // Tier 0: Normalize URL (strip surrounding whitespace, accept only http/https)
-        val url = rawUrl.trim()
-        if (!url.startsWith("http://", ignoreCase = true) && !url.startsWith("https://", ignoreCase = true)) {
-            return@withContext Result.failure(IllegalArgumentException("Enter a valid http/https link"))
+        // Tier 0: Extract, sanitize, and expand shorteners / youtu.be links
+        val extracted = UrlNormalizer.extract(rawUrl)
+        val url = if (extracted != null) {
+            UrlNormalizer.resolve(extracted).toString()
+        } else {
+            val trimmed = rawUrl.trim()
+            if (!trimmed.startsWith("http://", ignoreCase = true) && !trimmed.startsWith("https://", ignoreCase = true)) {
+                return@withContext Result.failure(IllegalArgumentException("Enter a valid http/https link"))
+            }
+            trimmed
         }
 
         // Tier 1: Direct probe (.m3u8 HLS master or direct file with 6x Range support)
@@ -186,6 +207,12 @@ class YoutubeDlRepository(private val appContext: Context) {
                     val ext = mediaUrl.substringBefore('?').substringBefore('#')
                         .substringAfterLast('.', "MP4").uppercase(Locale.US).take(5)
                     val isAudio = ext in setOf("MP3", "M4A", "OGG", "OPUS", "FLAC", "WAV", "AAC")
+                    val sniffHeaders = buildMap {
+                        val ref = sniffed.referer.ifBlank { referer.orEmpty() }
+                        val ck = sniffed.cookie.ifBlank { cookie.orEmpty() }
+                        if (ref.isNotBlank()) put("Referer", ref)
+                        if (ck.isNotBlank()) put("Cookie", ck)
+                    }
                     VideoQualityOption(
                         height = if (isAudio) 0 else (1080 - index).coerceAtLeast(360),
                         label = if (isAudio) "Audio" else if (sniffed.mediaUrls.size == 1) ext else "Stream ${index + 1}",
@@ -196,6 +223,7 @@ class YoutubeDlRepository(private val appContext: Context) {
                         audioUrl = null,
                         videoBytes = 0L,
                         audioBytes = 0L,
+                        headers = sniffHeaders,
                     )
                 }
                 return@withContext Result.success(
@@ -246,18 +274,20 @@ class YoutubeDlRepository(private val appContext: Context) {
 
         val processId = "fetch_${UUID.randomUUID()}"
         return try {
-            val rawOut = YoutubeDL.getInstance().execute(req, processId).out.trim()
+            val rawOut = cancelling({ runCatching { YoutubeDL.getInstance().destroyProcessById(processId) } }) {
+                YoutubeDL.getInstance().execute(req, processId).out.trim()
+            }
             if (rawOut.isBlank()) {
                 throw IllegalStateException("Empty response from yt-dlp")
             }
             val json = JSONObject(rawOut)
-            val title = json.optString("title").takeIf { it.isNotBlank() } ?: "Media"
-            val extractor = json.optString("extractor_key").ifBlank { "Web" }
-            val rawUploader = json.optString("uploader").ifBlank { json.optString("channel") }
+            val title = json.str("title").ifBlank { "Media" }
+            val extractor = json.str("extractor_key").ifBlank { "Web" }
+            val rawUploader = json.str("uploader").ifBlank { json.str("channel") }
             val uploader = if (rawUploader.isNotBlank()) "$rawUploader • $extractor" else extractor
             val durationDouble = json.optDouble("duration", 0.0).takeIf { !it.isNaN() && it > 0.0 }
             val durationSec = durationDouble?.toLong() ?: 0L
-            val thumb = json.optString("thumbnail").orEmpty()
+            val thumb = json.str("thumbnail")
 
             val formatsArr = json.optJSONArray("formats") ?: JSONArray().apply { put(json) }
             val options = parseYtDlpFormats(url, formatsArr, durationDouble)
@@ -315,8 +345,8 @@ class YoutubeDlRepository(private val appContext: Context) {
         }
 
         val audioOnly = usable.filter { f ->
-            val vcodec = f.optString("vcodec")
-            val acodec = f.optString("acodec")
+            val vcodec = f.str("vcodec")
+            val acodec = f.str("acodec")
             vcodec == "none" && acodec.isNotBlank() && acodec != "none"
         }
         val bestAudio = FormatRules.bestAudio(audioOnly)
@@ -324,7 +354,7 @@ class YoutubeDlRepository(private val appContext: Context) {
         val bestAudioBytes = bestAudio?.let { FormatRules.sizeBytes(it, durationSec) } ?: 0L
 
         val videos = usable.filter { f ->
-            val vcodec = f.optString("vcodec")
+            val vcodec = f.str("vcodec")
             val h = f.optInt("height", 0)
             vcodec != "none" && h >= 144
         }
@@ -344,14 +374,14 @@ class YoutubeDlRepository(private val appContext: Context) {
         )
 
         val candidates = videos.mapNotNull { f ->
-            val formatId = f.optString("format_id").trim()
+            val formatId = f.str("format_id").trim()
             if (formatId.isBlank()) return@mapNotNull null
             val w = f.optInt("width", 0).takeIf { it > 0 }
             val h = f.optInt("height", 0).takeIf { it > 0 } ?: return@mapNotNull null
             val lbl = FormatRules.label(w, h)
             val fps = f.optDouble("fps", 0.0).toInt().coerceAtLeast(0)
-            val vcodec = f.optString("vcodec").lowercase(Locale.US)
-            val acodec = f.optString("acodec").lowercase(Locale.US)
+            val vcodec = f.str("vcodec").lowercase(Locale.US)
+            val acodec = f.str("acodec").lowercase(Locale.US)
             val hasAudio = acodec.isNotBlank() && acodec != "none"
             val isH264 = vcodec.startsWith("avc")
             val codecFamily = when {
@@ -373,7 +403,7 @@ class YoutubeDlRepository(private val appContext: Context) {
                 fps = fps,
                 codecFamily = codecFamily,
                 formatId = formatId,
-                ext = f.optString("ext").lowercase(Locale.US),
+                ext = f.str("ext").lowercase(Locale.US),
                 hasAudio = hasAudio,
                 sizeBytes = totalBytes,
                 isH264 = isH264,

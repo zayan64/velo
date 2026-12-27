@@ -279,8 +279,8 @@ class MainViewModel(
                     option.formatSelector.startsWith("web_audio_")
                 ),
             DownloadWorker.KEY_FORMAT_SELECTOR to option.formatSelector,
-            DownloadWorker.KEY_REFERER to state.lastReferer,
-            DownloadWorker.KEY_COOKIE to state.lastCookie,
+            DownloadWorker.KEY_REFERER to (option.headers["Referer"]?.takeIf { it.isNotBlank() } ?: state.lastReferer),
+            DownloadWorker.KEY_COOKIE to (option.headers["Cookie"]?.takeIf { it.isNotBlank() } ?: state.lastCookie),
             META_TITLE to metadata.title,
             META_QUALITY to option.label,
         )

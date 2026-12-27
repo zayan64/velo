@@ -28,8 +28,9 @@ class VeloApp : Application() {
         }
         thread(isDaemon = true, name = "velo-cache-clean") {
             runCatching {
+                val cutoffMs = System.currentTimeMillis() - 86_400_000L
                 cacheDir.listFiles()
-                    ?.filter { it.isDirectory && it.name.startsWith("dl_") }
+                    ?.filter { it.isDirectory && it.name.startsWith("dl_") && it.lastModified() < cutoffMs }
                     ?.forEach { it.deleteRecursively() }
             }
         }
