@@ -1,28 +1,31 @@
 package com.example.data.extractor
 
-/**
- * Single typed classification for every download route in Velo, replacing scattered
- * string-prefix checks across repositories, workers, and view models.
- */
+import java.util.Locale
+
 sealed interface DownloadStrategy {
+    val isAudio: Boolean get() = false
+
     data object DirectFile : DownloadStrategy
     data object HlsStream : DownloadStrategy
-    data class YtDlp(val selector: String) : DownloadStrategy
-    data class WebMedia(val isAudio: Boolean) : DownloadStrategy
-    data class NewPipe(val isAv1: Boolean, val isAudioOnly: Boolean) : DownloadStrategy
+    data class YtDlp(val selector: String, override val isAudio: Boolean = false) : DownloadStrategy
+    data class WebMedia(override val isAudio: Boolean) : DownloadStrategy
+    data class NewPipe(val isAv1: Boolean, val isAudioOnly: Boolean) : DownloadStrategy {
+        override val isAudio get() = isAudioOnly
+    }
 
     companion object {
-        fun fromSelector(selector: String): DownloadStrategy = when {
-            selector == "direct_file" -> DirectFile
-            selector.startsWith("hls_") || selector == "hls_stream" -> HlsStream
-            selector.startsWith("ytdlp_v:") ||
-                selector.startsWith("ytdlp_c:") ||
-                selector.startsWith("ytdlp_audio:") -> YtDlp(selector.substringAfter(':').ifBlank { "best" })
-            selector.startsWith("web_audio_") -> WebMedia(isAudio = true)
-            selector.startsWith("web_video_") -> WebMedia(isAudio = false)
-            selector.startsWith("av1_") -> NewPipe(isAv1 = true, isAudioOnly = false)
-            selector.startsWith("audio_") -> NewPipe(isAv1 = false, isAudioOnly = true)
-            else -> NewPipe(isAv1 = false, isAudioOnly = false)
+        fun fromSelector(selector: String, url: String = ""): DownloadStrategy {
+            val path = url.substringBefore('?').substringBefore('#').lowercase(Locale.US)
+            return when {
+                selector.startsWith("ytdlp_") -> YtDlp(
+                    selector.substringAfter(':').ifBlank { "best" },
+                    selector.startsWith("ytdlp_audio:"),
+                )
+                selector.startsWith("hls_") || path.endsWith(".m3u8") -> HlsStream
+                selector == "direct_file" -> DirectFile
+                selector.startsWith("web_") -> WebMedia(selector.startsWith("web_audio_"))
+                else -> NewPipe(selector.startsWith("av1_"), selector.startsWith("audio_"))
+            }
         }
     }
 }

@@ -19,6 +19,7 @@ import com.example.VeloApp
 import com.example.data.extractor.VideoMetadata
 import com.example.data.extractor.VideoQualityOption
 import com.example.data.local.DownloadHistoryEntity
+import com.example.data.network.UrlNormalizer
 import com.example.data.repository.HistoryRepository
 import com.example.data.repository.NeedsBrowserScanException
 import com.example.data.repository.YoutubeDlRepository
@@ -136,7 +137,7 @@ class MainViewModel(
     }
 
     fun handleSharedUrl(sharedText: String) {
-        val extracted = extractUrlFromText(sharedText) ?: return
+        val extracted = UrlNormalizer.extract(sharedText)?.toString() ?: extractUrlFromText(sharedText) ?: return
         _uiState.update { it.copy(urlInput = extracted) }
         fetchVideo(extracted)
     }

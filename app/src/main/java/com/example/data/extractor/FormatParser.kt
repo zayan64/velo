@@ -18,6 +18,7 @@ data class VideoQualityOption(
     val audioUrl: String?,
     val videoBytes: Long,
     val audioBytes: Long,
+    val headers: Map<String, String> = emptyMap(),
 ) {
     val formattedSize: String
         get() = formatFileSizeMb(estimatedSizeBytes)
@@ -33,105 +34,110 @@ data class VideoMetadata(
 )
 
 object FormatParser {
-    private val TARGET_HEIGHTS = listOf(360, 480, 720, 1080)
     private val CLEN_REGEX = Regex("""[?&]clen=(\d+)""")
+    private val RES_REGEX = Regex("""^(\d+)p""")
+
+    private fun originalOnly(all: List<AudioStream>): List<AudioStream> =
+        all.filter { it.audioTrackType == AudioTrackType.ORIGINAL }
+            .ifEmpty { all.filter { it.audioTrackType == null } }
+            .ifEmpty {
+                all.filter {
+                    it.audioTrackType != AudioTrackType.DUBBED &&
+                        it.audioTrackType != AudioTrackType.DESCRIPTIVE
+                }
+            }
+
+    private data class Pick(
+        val video: VideoStream,
+        val audio: AudioStream?,
+        val height: Int,
+        val codec: VideoCodec,
+        val videoBytes: Long,
+        val audioBytes: Long,
+    ) {
+        val total get() = if (videoBytes > 0L) videoBytes + audioBytes else 0L
+    }
 
     fun fromStreamInfo(sourceUrl: String, info: StreamInfo): VideoMetadata {
-        val audioStreams = info.audioStreams.orEmpty()
-        val bestAudio = selectBestAudioStream(audioStreams)
-        val audioUrl = bestAudio?.content?.takeIf { it.isNotBlank() }
-        val audioBytes = resolveKnownBytes(bestAudio?.itagItem?.contentLength ?: 0L, audioUrl)
+        val originals = originalOnly(
+            info.audioStreams.orEmpty().filter { it.isUrl && it.content.isNotBlank() },
+        )
+        val m4a = originals.filter { it.format == MediaFormat.M4A }.maxByOrNull { it.averageBitrate }
+        val opus = originals.filter { it.format == MediaFormat.WEBMA_OPUS }
+            .maxByOrNull { it.averageBitrate }
+            ?.takeIf { Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q }
 
-        val videoOnlyStreams = info.videoOnlyStreams.orEmpty()
-        val muxedStreams = info.videoStreams.orEmpty()
-        val options = mutableListOf<VideoQualityOption>()
-
-        // Keep ONLY the single smallest video option per resolution (AV1 vs H.264)
-        for (targetH in TARGET_HEIGHTS) {
-            val candidates = mutableListOf<VideoQualityOption>()
-
-            val h264Dash = selectVideoStream(videoOnlyStreams, targetH, preferAv1 = false)
-            val h264Muxed = selectVideoStream(muxedStreams, targetH, preferAv1 = false)
-            when {
-                h264Dash != null && audioUrl != null -> {
-                    val vBytes = resolveKnownBytes(h264Dash.itagItem?.contentLength ?: 0L, h264Dash.content)
-                    val total = if (vBytes > 0L && audioBytes > 0L) vBytes + audioBytes else maxOf(vBytes, audioBytes)
-                    candidates.add(
-                        VideoQualityOption(
-                            height = targetH,
-                            label = "${targetH}p",
-                            estimatedSizeBytes = total,
-                            formatSelector = "h264_${targetH}p",
-                            codecSummary = "H.264 + AAC",
-                            videoUrl = h264Dash.content,
-                            audioUrl = audioUrl,
-                            videoBytes = vBytes,
-                            audioBytes = audioBytes,
-                        ),
-                    )
+        val picks = (info.videoOnlyStreams.orEmpty() + info.videoStreams.orEmpty())
+            .filter { it.isUrl && it.content.isNotBlank() }
+            .mapNotNull { v ->
+                val height = RES_REGEX.find(v.resolution)?.groupValues?.get(1)?.toIntOrNull()
+                    ?: return@mapNotNull null
+                val codec = VideoCodec.of(v.codec)
+                if (codec == VideoCodec.AV1 && Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+                    return@mapNotNull null
                 }
-
-                h264Muxed != null -> {
-                    val mBytes = resolveKnownBytes(h264Muxed.itagItem?.contentLength ?: 0L, h264Muxed.content)
-                    candidates.add(
-                        VideoQualityOption(
-                            height = targetH,
-                            label = "${targetH}p",
-                            estimatedSizeBytes = mBytes,
-                            formatSelector = "h264_${targetH}p",
-                            codecSummary = "H.264 (Muxed)",
-                            videoUrl = h264Muxed.content,
-                            audioUrl = null,
-                            videoBytes = mBytes,
-                            audioBytes = 0L,
-                        ),
-                    )
+                val audio = when {
+                    !v.isVideoOnly -> null
+                    v.format == MediaFormat.MPEG_4 -> m4a ?: return@mapNotNull null
+                    v.format == MediaFormat.WEBM && codec == VideoCodec.VP9 -> opus ?: return@mapNotNull null
+                    else -> return@mapNotNull null
                 }
+                Pick(
+                    video = v,
+                    audio = audio,
+                    height = height,
+                    codec = codec,
+                    videoBytes = resolveKnownBytes(v.itagItem?.contentLength ?: 0L, v.content),
+                    audioBytes = audio?.let { resolveKnownBytes(it.itagItem?.contentLength ?: 0L, it.content) } ?: 0L,
+                )
             }
 
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && audioUrl != null) {
-                val av1Dash = selectVideoStream(videoOnlyStreams, targetH, preferAv1 = true)
-                if (av1Dash != null) {
-                    val vBytes = resolveKnownBytes(av1Dash.itagItem?.contentLength ?: 0L, av1Dash.content)
-                    val total = if (vBytes > 0L && audioBytes > 0L) vBytes + audioBytes else maxOf(vBytes, audioBytes)
-                    candidates.add(
-                        VideoQualityOption(
-                            height = targetH,
-                            label = "${targetH}p",
-                            estimatedSizeBytes = total,
-                            formatSelector = "av1_${targetH}p",
-                            codecSummary = "AV1 + AAC",
-                            videoUrl = av1Dash.content,
-                            audioUrl = audioUrl,
-                            videoBytes = vBytes,
-                            audioBytes = audioBytes,
-                        ),
-                    )
-                }
+        val options = MediaRules.smallestPerHeight(
+            items = picks,
+            height = { it.height },
+            bytes = { it.total },
+            kbps = { it.video.bitrate / 1000.0 },
+            codec = { it.codec },
+        ).map { p ->
+            val prefix = when (p.codec) {
+                VideoCodec.AV1 -> "av1"
+                VideoCodec.H264 -> "h264"
+                VideoCodec.VP9 -> "vp9"
+                else -> "video"
             }
-
-            val smallest = candidates.minWithOrNull(
-                compareBy<VideoQualityOption>(
-                    { if (it.estimatedSizeBytes > 0L) 0 else 1 },
-                    { if (it.estimatedSizeBytes > 0L) it.estimatedSizeBytes else Long.MAX_VALUE },
-                    { if (it.formatSelector.startsWith("av1_")) 0 else 1 },
-                ),
+            val codecText = when {
+                p.audio == null -> "${p.codec.label} (Muxed)"
+                p.audio.format == MediaFormat.WEBMA_OPUS -> "${p.codec.label} + Opus"
+                else -> "${p.codec.label} + AAC"
+            }
+            VideoQualityOption(
+                height = p.height,
+                label = "${p.height}p",
+                estimatedSizeBytes = p.total,
+                formatSelector = "${prefix}_${p.height}p",
+                codecSummary = codecText,
+                videoUrl = p.video.content,
+                audioUrl = p.audio?.content,
+                videoBytes = p.videoBytes,
+                audioBytes = p.audioBytes,
             )
-            if (smallest != null) options.add(smallest)
-        }
+        }.toMutableList()
 
-        if (bestAudio != null && audioUrl != null) {
+        val bestAudio = m4a ?: originals.maxByOrNull { it.averageBitrate }
+        if (bestAudio != null && bestAudio.content.isNotBlank()) {
+            val aBytes = resolveKnownBytes(bestAudio.itagItem?.contentLength ?: 0L, bestAudio.content)
             val kbps = if (bestAudio.averageBitrate > 0) " • ${bestAudio.averageBitrate} kbps" else ""
+            val fmtLabel = if (bestAudio.format == MediaFormat.WEBMA_OPUS) "OPUS" else "M4A"
             options.add(
                 VideoQualityOption(
                     height = 0,
                     label = "Audio",
-                    estimatedSizeBytes = audioBytes,
+                    estimatedSizeBytes = aBytes,
                     formatSelector = "audio_m4a",
-                    codecSummary = "M4A$kbps",
-                    videoUrl = audioUrl,
+                    codecSummary = "$fmtLabel$kbps",
+                    videoUrl = bestAudio.content,
                     audioUrl = null,
-                    videoBytes = audioBytes,
+                    videoBytes = aBytes,
                     audioBytes = 0L,
                 ),
             )
@@ -152,56 +158,6 @@ object FormatParser {
         if (itagLength > 0L) return itagLength
         if (url.isNullOrBlank()) return 0L
         return CLEN_REGEX.find(url)?.groupValues?.getOrNull(1)?.toLongOrNull() ?: 0L
-    }
-
-    private fun selectBestAudioStream(streams: List<AudioStream>): AudioStream? {
-        val m4aStreams = streams.filter {
-            it.isUrl && it.content.isNotBlank() && it.format == MediaFormat.M4A
-        }
-        if (m4aStreams.isEmpty()) return null
-
-        val originalStreams = m4aStreams.filter { it.audioTrackType == AudioTrackType.ORIGINAL }
-        if (originalStreams.isNotEmpty()) {
-            return originalStreams.maxByOrNull { it.averageBitrate }
-        }
-
-        val untaggedStreams = m4aStreams.filter { it.audioTrackType == null }
-        if (untaggedStreams.isNotEmpty()) {
-            return untaggedStreams.maxByOrNull { it.averageBitrate }
-        }
-
-        return m4aStreams
-            .filter { it.audioTrackType != AudioTrackType.DESCRIPTIVE }
-            .maxByOrNull { it.averageBitrate }
-            ?: m4aStreams.maxByOrNull { it.averageBitrate }
-    }
-
-    private fun selectVideoStream(
-        streams: List<VideoStream>,
-        targetHeight: Int,
-        preferAv1: Boolean,
-    ): VideoStream? {
-        val targetRes = "${targetHeight}p"
-        return streams
-            .filter { stream ->
-                if (!stream.isUrl || stream.content.isBlank()) return@filter false
-                val resMatch = stream.resolution.equals(targetRes, ignoreCase = true) ||
-                    stream.resolution.startsWith(targetRes, ignoreCase = true)
-                if (!resMatch) return@filter false
-                val codec = stream.codec.orEmpty().lowercase(Locale.US)
-                if (preferAv1) {
-                    stream.format == MediaFormat.MPEG_4 && codec.startsWith("av01")
-                } else {
-                    stream.format == MediaFormat.MPEG_4 && !codec.startsWith("av01")
-                }
-            }
-            .maxWithOrNull(
-                compareBy<VideoStream> {
-                    if (!preferAv1 && it.codec?.startsWith("avc1", ignoreCase = true) == true) 2 else 1
-                }
-                    .thenBy { it.fps }
-                    .thenBy { it.bitrate },
-            )
     }
 }
 

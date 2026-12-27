@@ -30,6 +30,7 @@ import com.example.data.local.DownloadStatus
 import com.example.data.storage.MediaStoreSaver
 import com.example.data.storage.Mp4Muxer
 import com.example.data.storage.SavedMediaResult
+import com.example.data.network.cancelling
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -96,7 +97,7 @@ class DownloadWorker(
         val tempDir = File(applicationContext.cacheDir, "dl_$processId").apply { mkdirs() }
         val safeBaseName = MediaStoreSaver.sanitizeFilename(title)
         val downloader = NewPipeDownloader.instance
-        val strategy = DownloadStrategy.fromSelector(formatSelector)
+        val strategy = DownloadStrategy.fromSelector(formatSelector, streamVideoUrl)
 
         try {
             if (strategy is DownloadStrategy.DirectFile || strategy is DownloadStrategy.WebMedia) {
@@ -292,7 +293,8 @@ class DownloadWorker(
                 }
 
                 var lastYtEmit = 0L
-                YoutubeDL.getInstance().execute(request, processId) { progress, etaInSeconds, line ->
+                cancelling({ runCatching { YoutubeDL.getInstance().destroyProcessById(processId) } }) {
+                    YoutubeDL.getInstance().execute(request, processId) { progress, etaInSeconds, line ->
                     val now = System.currentTimeMillis()
                     if (now - lastYtEmit >= 250L || progress >= 99.9f) {
                         lastYtEmit = now
@@ -321,6 +323,7 @@ class DownloadWorker(
                             )
                         }
                     }
+                    }
                 }
 
                 val producedFiles = tempDir.listFiles()
@@ -334,15 +337,12 @@ class DownloadWorker(
                         val videoPart = producedFiles[0]
                         val audioPart = producedFiles.firstOrNull { it != videoPart && it.extension.lowercase(Locale.US) in setOf("m4a", "mp4", "aac", "opus", "webm") }
                         if (audioPart != null) {
-                            val muxed = File(tempDir, "${safeBaseName}_${qualityLabel}.mp4")
-                            Mp4Muxer.mux(
+                            Mp4Muxer.muxAuto(
                                 context = applicationContext,
-                                videoFile = videoPart,
-                                audioFile = audioPart,
-                                outputFile = muxed,
-                                isAv1 = isAv1,
+                                video = videoPart,
+                                audio = audioPart,
+                                outDir = tempDir,
                             )
-                            muxed
                         } else {
                             videoPart
                         }

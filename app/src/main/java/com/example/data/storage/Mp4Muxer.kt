@@ -15,6 +15,69 @@ import java.io.IOException
 import java.nio.ByteBuffer
 
 object Mp4Muxer {
+    fun muxAuto(
+        context: Context,
+        video: File,
+        audio: File,
+        outDir: File,
+        onProgress: (percent: Float) -> Unit = {},
+    ): File {
+        val videoMime = trackMime(video, "video/")
+        val audioMime = trackMime(audio, "audio/")
+        val webm = videoMime == MediaFormat.MIMETYPE_VIDEO_VP9 &&
+            audioMime == MediaFormat.MIMETYPE_AUDIO_OPUS
+        val out = File(outDir, if (webm) "merged.webm" else "merged.mp4")
+        if (webm) {
+            muxWebm(video, audio, out, onProgress)
+        } else {
+            mux(context, video, audio, out, isAv1 = videoMime == "video/av01", onProgress = onProgress)
+        }
+        return out
+    }
+
+    private fun trackMime(file: File, prefix: String): String? {
+        val x = MediaExtractor()
+        return try {
+            x.setDataSource(file.path)
+            findTrack(x, prefix)?.let { x.getTrackFormat(it).getString(MediaFormat.KEY_MIME) }
+        } finally {
+            runCatching { x.release() }
+        }
+    }
+
+    private fun muxWebm(video: File, audio: File, out: File, onProgress: (Float) -> Unit) {
+        val inputs = listOf(video to "video/", audio to "audio/").map { (file, prefix) ->
+            MediaExtractor().apply {
+                setDataSource(file.path)
+                val idx = findTrack(this, prefix) ?: throw IllegalStateException("Missing $prefix track")
+                selectTrack(idx)
+            }
+        }
+        val muxer = MediaMuxer(out.path, MediaMuxer.OutputFormat.MUXER_OUTPUT_WEBM)
+        try {
+            val tracks = inputs.map { muxer.addTrack(it.getTrackFormat(it.sampleTrackIndex)) }
+            muxer.start()
+            val buffer = ByteBuffer.allocateDirect(8 shl 20)
+            val info = MediaCodec.BufferInfo()
+            while (true) {
+                if (Thread.currentThread().isInterrupted) throw InterruptedException("Merge cancelled")
+                val i = inputs.indices.filter { inputs[it].sampleTime >= 0L }
+                    .minByOrNull { inputs[it].sampleTime } ?: break
+                val size = inputs[i].readSampleData(buffer, 0)
+                if (size < 0) break
+                val key = inputs[i].sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC != 0
+                info.set(0, size, inputs[i].sampleTime, if (key) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0)
+                muxer.writeSampleData(tracks[i], buffer, info)
+                inputs[i].advance()
+            }
+            muxer.stop()
+            onProgress(100f)
+        } finally {
+            runCatching { muxer.release() }
+            inputs.forEach { runCatching { it.release() } }
+        }
+    }
+
     fun mux(
         @Suppress("UNUSED_PARAMETER") context: Context,
         videoFile: File,
@@ -83,7 +146,7 @@ object Mp4Muxer {
             val aToken = muxer.addTrack(aFmt)
             onProgress(1f)
 
-            val buffer = ByteBuffer.allocateDirect(1024 * 1024)
+            val buffer = ByteBuffer.allocateDirect(8 shl 20)
             val bufferInfo = MediaCodec.BufferInfo()
 
             var hasVideo = videoExtractor.sampleTrackIndex >= 0
@@ -186,7 +249,7 @@ object Mp4Muxer {
             val outAudioTrack = muxer.addTrack(audioExtractor.getTrackFormat(audioTrackIndex))
             muxer.start()
 
-            val buffer = ByteBuffer.allocateDirect(1024 * 1024)
+            val buffer = ByteBuffer.allocateDirect(8 shl 20)
             val bufferInfo = MediaCodec.BufferInfo()
             copyAllSamples(videoExtractor, muxer, outVideoTrack, buffer, bufferInfo)
             onProgress(70f)
