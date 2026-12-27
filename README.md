@@ -1,32 +1,23 @@
 # Velo
 
-A lean, single-paste universal Android media downloader and player built with Kotlin and Jetpack Compose (Material 3).
+A fast, lightweight Android media downloader and built-in stream player.
 
-## Features
+## Capabilities
 
-- **5-Tier Automatic Extraction Pipeline:**
-  1. **Direct / Adaptive HLS (`.m3u8`):** 6× parallel segment downloads via OkHttp (`UniversalDownloader` / `HlsDownloader`).
-  2. **Fast `NewPipeExtractor`:** Pure-Kotlin extraction for YouTube (original-only audio), SoundCloud, Bandcamp, and MediaCCC.
-  3. **Embedded `yt-dlp`:** Python 3.14.8 (`curl_cffi` TLS impersonation + QuickJS) via `ytdlnis_packages` + `youtubedl-android:library` (no FFmpeg, no aria2c), with automatic 12-hour background updates (`ExtractorUpdater`).
-  4. **Automatic Background `HeadlessWebSniffer`:** Offscreen WebView fallback when `yt-dlp` reports unsupported URLs, no formats, or Python DNS/network errors.
-- **Smallest File Per Resolution:** Deduplicates formats across codecs (`AV1` / `VP9` / `HEVC` / `H.264`) to show only the single smallest file for each resolution, plus original-only audio.
-- **Native Remuxing:** Uses AndroidX Media3 `Mp4Muxer` with Android `MediaMuxer` fallback.
-- **Background Downloads & History:** `WorkManager` foreground service with live notifications, cancel handling, Room download history, and `MediaStore` saves to `Downloads`.
-- **Watch Tab:** Built-in ExoPlayer (Media3) player for direct streams and IPTV `.m3u` / `.m3u8` playlists.
+- **One-Paste Downloading:** Paste or share a link—even inside a message with extra text—and Velo automatically finds the downloadable media.
+- **Broad Format Support:** Supports direct video and file links, adaptive HLS streams (including streams with separate audio tracks and byte-range playlists), and major public video and social platforms.
+- **Smallest File Per Resolution:** Automatically picks the smallest available file for each resolution (from `144p` up to `4K` and beyond) so downloads stay fast and compact without cluttering the list with duplicates.
+- **Original Audio:** Prefers the video's original audio track over dubbed or descriptive tracks whenever alternatives are available, and supports audio-only downloads.
+- **Reliable Background Downloads:** Continues downloading in the background with live progress notifications, fast multi-segment transfers, retry handling, instant cancellation, and a built-in download history saved straight to your device's Downloads folder.
+- **Built-In Watch Tab:** Play direct video links and `.m3u` / `.m3u8` playlists directly inside the app with playback controls, audio focus handling, and brightness restoration.
+- **Clean, Modern Interface:** Designed with Material 3 for a fast, uncluttered Android experience.
 
-> DRM-protected platforms (Netflix, Prime Video, Disney+, Spotify, etc.) are intentionally excluded.
+## Notes
 
-## Building & Releases
+- Supports public, non-DRM media only. DRM-protected streams, private/login-gated content, and paywalled platforms are not supported.
+- Live broadcasts are intended for playback in the Watch tab rather than offline saving.
 
-Push to `main` or push a `v*` tag to build via `.github/workflows/build.yml` (`arm64-v8a`, no FFmpeg cross-compile required). Configure these repository secrets under **Settings → Secrets and variables → Actions** for signed release APKs:
+## Requirements
 
-- `KEYSTORE_BASE64` — Base64-encoded `.jks` keystore (`upload` alias)
-- `STORE_PASSWORD` — Keystore password
-- `KEY_PASSWORD` — Key password
-
-Local builds:
-
-```bash
-./gradlew assembleDebug
-./gradlew test
-```
+- Android 7.0 (API 24) or higher
+- ARM64 (`arm64-v8a`) device
