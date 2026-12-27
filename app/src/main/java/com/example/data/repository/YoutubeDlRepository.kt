@@ -509,7 +509,7 @@ class YoutubeDlRepository(private val appContext: Context) {
                 formatSelector = "hls_${if (v.height > 0) v.height else idx}",
                 codecSummary = codecLabel,
                 videoUrl = v.url,
-                audioUrl = null,
+                audioUrl = v.audioUrl,
                 videoBytes = estBytes,
                 audioBytes = 0L,
             )

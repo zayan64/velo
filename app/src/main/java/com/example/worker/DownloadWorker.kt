@@ -188,16 +188,10 @@ class DownloadWorker(
             }
 
             if (strategy is DownloadStrategy.HlsStream) {
-                val tempOut = File(tempDir, "${safeBaseName}_${qualityLabel}.ts")
+                val hasSeparateAudio = !streamAudioUrl.isNullOrBlank() && streamAudioUrl != streamVideoUrl
+                val videoTempOut = File(tempDir, if (hasSeparateAudio) "hls_video.ts" else "${safeBaseName}_${qualityLabel}.ts")
                 var lastHlsEmit = 0L
-                val produced = HlsDownloader.downloadHlsStream(
-                    playlistUrl = streamVideoUrl,
-                    outputFile = tempOut,
-                    tempDir = tempDir,
-                    referer = referer,
-                    cookie = cookie,
-                    concurrency = 6,
-                ) { doneBytes, pct ->
+                val emitHlsProgress: (Long, Float, String) -> Unit = { doneBytes, pct, stageLabel ->
                     val now = System.currentTimeMillis()
                     if (now - lastHlsEmit >= 200L || pct >= 99.9f) {
                         lastHlsEmit = now
@@ -208,7 +202,7 @@ class DownloadWorker(
                                 downloadedMb = bytesToMb(doneBytes),
                                 totalMb = 0f,
                                 speed = "HLS 6×",
-                                stage = if (pct >= 96f) STAGE_SAVING else STAGE_DOWNLOADING,
+                                stage = stageLabel,
                             ),
                         )
                         if (now - lastNotificationUpdateMs >= 450L) {
@@ -221,7 +215,7 @@ class DownloadWorker(
                                     KEY_DOWNLOADED_MB to bytesToMb(doneBytes),
                                     KEY_TOTAL_MB to 0f,
                                     KEY_SPEED to "HLS 6×",
-                                    KEY_STAGE to if (pct >= 96f) STAGE_SAVING else STAGE_DOWNLOADING,
+                                    KEY_STAGE to stageLabel,
                                 ),
                             )
                             notificationManager.notify(
@@ -235,6 +229,49 @@ class DownloadWorker(
                             )
                         }
                     }
+                }
+                val videoProduced = HlsDownloader.downloadHlsStream(
+                    playlistUrl = streamVideoUrl,
+                    outputFile = videoTempOut,
+                    tempDir = tempDir,
+                    referer = referer,
+                    cookie = cookie,
+                    concurrency = 6,
+                ) { doneBytes, pct ->
+                    val scaled = if (hasSeparateAudio) pct * 0.72f else pct
+                    emitHlsProgress(doneBytes, scaled, if (pct >= 96f && !hasSeparateAudio) STAGE_SAVING else STAGE_DOWNLOADING)
+                }
+                val produced = if (hasSeparateAudio) {
+                    val audioDir = File(tempDir, "hls_audio_segs").apply { mkdirs() }
+                    val audioOut = HlsDownloader.downloadHlsStream(
+                        playlistUrl = streamAudioUrl!!,
+                        outputFile = File(tempDir, "hls_audio.ts"),
+                        tempDir = audioDir,
+                        referer = referer,
+                        cookie = cookie,
+                        concurrency = 4,
+                    ) { doneBytes, pct ->
+                        emitHlsProgress(videoProduced.length() + doneBytes, 72f + (pct * 0.22f), STAGE_DOWNLOADING)
+                    }
+                    emitHlsProgress(videoProduced.length() + audioOut.length(), 95f, STAGE_MERGING)
+                    val merged = runCatching {
+                        Mp4Muxer.muxAuto(
+                            context = applicationContext,
+                            video = videoProduced,
+                            audio = audioOut,
+                            outDir = tempDir,
+                        )
+                    }.getOrNull()
+                    if (merged != null && merged.exists() && merged.length() > 0L) {
+                        videoProduced.delete()
+                        audioOut.delete()
+                        merged
+                    } else {
+                        audioOut.delete()
+                        videoProduced
+                    }
+                } else {
+                    videoProduced
                 }
 
                 val ext = produced.extension.lowercase(Locale.US).ifBlank { "ts" }

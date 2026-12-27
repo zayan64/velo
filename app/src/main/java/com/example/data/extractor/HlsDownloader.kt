@@ -34,6 +34,7 @@ data class HlsVariant(
     val bandwidth: Long,
     val frameRate: Int,
     val codecs: String,
+    val audioUrl: String? = null,
 )
 
 data class HlsProbeResult(
@@ -48,6 +49,12 @@ object HlsDownloader {
     private val BW_REGEX = Regex("""BANDWIDTH=(\d+)""", RegexOption.IGNORE_CASE)
     private val FPS_REGEX = Regex("""FRAME-RATE=([\d.]+)""", RegexOption.IGNORE_CASE)
     private val CODECS_REGEX = Regex("""CODECS="([^"]+)"""")
+    private val AUDIO_GROUP_REGEX = Regex("""AUDIO="([^"]+)"""")
+    private val GROUP_ID_REGEX = Regex("""GROUP-ID="([^"]+)"""")
+    private val NAME_ATTR_REGEX = Regex("""NAME="([^"]+)"""")
+    private val TYPE_ATTR_REGEX = Regex("""TYPE=([A-Z-]+)""", RegexOption.IGNORE_CASE)
+    private val DEFAULT_ATTR_REGEX = Regex("""DEFAULT=([A-Z]+)""", RegexOption.IGNORE_CASE)
+    private val AUTOSELECT_ATTR_REGEX = Regex("""AUTOSELECT=([A-Z]+)""", RegexOption.IGNORE_CASE)
     private val URI_ATTR_REGEX = Regex("""URI="([^"]+)"""")
     private val METHOD_REGEX = Regex("""METHOD=([A-Z0-9-]+)""", RegexOption.IGNORE_CASE)
     private val IV_REGEX = Regex("""IV=0x([0-9a-fA-F]+)""")
@@ -98,6 +105,51 @@ object HlsDownloader {
             )
         }
 
+        data class AudioRendition(
+            val uri: String,
+            val name: String,
+            val isDefault: Boolean,
+            val isAutoSelect: Boolean,
+        )
+
+        val audioGroups = mutableMapOf<String, MutableList<AudioRendition>>()
+        for (line in lines) {
+            if (!line.startsWith("#EXT-X-MEDIA:")) continue
+            val attrs = line.substringAfter(':')
+            val type = TYPE_ATTR_REGEX.find(attrs)?.groupValues?.getOrNull(1)?.uppercase(Locale.US)
+            if (type != "AUDIO") continue
+            val groupId = GROUP_ID_REGEX.find(attrs)?.groupValues?.getOrNull(1) ?: continue
+            val rawUri = URI_ATTR_REGEX.find(attrs)?.groupValues?.getOrNull(1) ?: continue
+            val name = NAME_ATTR_REGEX.find(attrs)?.groupValues?.getOrNull(1).orEmpty()
+            val isDefault = DEFAULT_ATTR_REGEX.find(attrs)?.groupValues?.getOrNull(1).equals("YES", ignoreCase = true)
+            val isAuto = AUTOSELECT_ATTR_REGEX.find(attrs)?.groupValues?.getOrNull(1).equals("YES", ignoreCase = true)
+            audioGroups.getOrPut(groupId) { mutableListOf() }.add(
+                AudioRendition(
+                    uri = resolveUrl(finalUrl, rawUri),
+                    name = name,
+                    isDefault = isDefault,
+                    isAutoSelect = isAuto,
+                ),
+            )
+        }
+
+        fun pickAudioForGroup(groupId: String?): String? {
+            if (groupId.isNullOrBlank()) return null
+            val list = audioGroups[groupId].orEmpty()
+            if (list.isEmpty()) return null
+            val nonDubbed = list.filter { r ->
+                val lower = r.name.lowercase(Locale.US)
+                !lower.contains("dubbed") && !lower.contains("descriptive") && !lower.contains("audio description")
+            }
+            val pool = if (nonDubbed.isNotEmpty()) nonDubbed else list
+            return pool.maxWithOrNull(
+                compareBy<AudioRendition>(
+                    { if (it.isDefault) 1 else 0 },
+                    { if (it.isAutoSelect) 1 else 0 },
+                ),
+            )?.uri
+        }
+
         val variants = mutableListOf<HlsVariant>()
         var i = 0
         while (i < lines.size) {
@@ -113,6 +165,7 @@ object HlsDownloader {
                     val bw = BW_REGEX.find(attrs)?.groupValues?.getOrNull(1)?.toLongOrNull() ?: 0L
                     val fps = FPS_REGEX.find(attrs)?.groupValues?.getOrNull(1)?.toDoubleOrNull()?.toInt() ?: 0
                     val codecs = CODECS_REGEX.find(attrs)?.groupValues?.getOrNull(1).orEmpty()
+                    val audioGroup = AUDIO_GROUP_REGEX.find(attrs)?.groupValues?.getOrNull(1)
                     variants.add(
                         HlsVariant(
                             url = resolved,
@@ -121,6 +174,7 @@ object HlsDownloader {
                             bandwidth = bw,
                             frameRate = fps,
                             codecs = codecs,
+                            audioUrl = pickAudioForGroup(audioGroup),
                         ),
                     )
                 }
@@ -387,7 +441,9 @@ object HlsDownloader {
         iv: ByteArray?,
         byteRangeHeader: String? = null,
     ): Long? {
+        var retryAfterMs = 0L
         repeat(3) { attempt ->
+            retryAfterMs = 0L
             val res = runCatching {
                 val builder = Request.Builder()
                     .url(url)
@@ -396,6 +452,11 @@ object HlsDownloader {
                 if (!cookie.isNullOrBlank()) builder.header("Cookie", cookie)
                 if (!byteRangeHeader.isNullOrBlank()) builder.header("Range", byteRangeHeader)
                 httpClient.newCall(builder.build()).execute().use { resp ->
+                    if (resp.code == 429) {
+                        val hdr = resp.header("Retry-After")?.trim()?.toLongOrNull()
+                        retryAfterMs = ((hdr ?: (1L + attempt)) * 1000L).coerceIn(1000L, 10_000L)
+                        return@use null
+                    }
                     if (!resp.isSuccessful) return@use null
                     val body = resp.body ?: return@use null
                     val rawStream = body.byteStream()
@@ -427,7 +488,7 @@ object HlsDownloader {
             }
             val ok = res.getOrNull()
             if (ok != null) return ok
-            if (attempt < 2) delay(400L * (attempt + 1))
+            if (attempt < 2) delay(if (retryAfterMs > 0L) retryAfterMs else 400L * (attempt + 1))
         }
         return null
     }
