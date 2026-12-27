@@ -21,6 +21,8 @@ import java.util.concurrent.atomic.AtomicLong
 import javax.crypto.Cipher
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlin.coroutines.coroutineContext
 import javax.crypto.CipherInputStream
 import javax.crypto.spec.IvParameterSpec
 import javax.crypto.spec.SecretKeySpec
@@ -383,6 +385,7 @@ object HlsDownloader {
                         FileOutputStream(target).use { out ->
                             val buf = ByteArray(64 * 1024)
                             while (true) {
+                                coroutineContext.ensureActive()
                                 val n = input.read(buf)
                                 if (n == -1) break
                                 out.write(buf, 0, n)

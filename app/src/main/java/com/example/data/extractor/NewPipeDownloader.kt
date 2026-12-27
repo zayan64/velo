@@ -2,6 +2,7 @@ package com.example.data.extractor
 
 import okhttp3.ConnectionPool
 import okhttp3.Dispatcher
+import com.example.data.network.VeloHttpClient
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -22,7 +23,7 @@ import java.util.concurrent.atomic.AtomicLong
 class NewPipeDownloader private constructor() : Downloader() {
 
     // HTTP/2 client for fast NewPipeExtractor metadata/API requests
-    val client: OkHttpClient = OkHttpClient.Builder()
+    val client: OkHttpClient = VeloHttpClient.base.newBuilder()
         .dispatcher(
             Dispatcher().apply {
                 maxRequests = 32
@@ -37,7 +38,7 @@ class NewPipeDownloader private constructor() : Downloader() {
 
     // Dedicated HTTP/1.1 client for media downloads so parallel Range chunks open
     // separate TCP sockets instead of multiplexing onto a single HTTP/2 connection.
-    private val downloadClient: OkHttpClient = OkHttpClient.Builder()
+    private val downloadClient: OkHttpClient = VeloHttpClient.base.newBuilder()
         .protocols(listOf(Protocol.HTTP_1_1))
         .dispatcher(
             Dispatcher().apply {

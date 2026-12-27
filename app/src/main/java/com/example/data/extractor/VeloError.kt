@@ -33,7 +33,7 @@ sealed class VeloError(val userMessage: String, val allowBrowserScan: Boolean) {
             val raw = rawMessage?.trim().orEmpty()
             val lower = raw.lowercase(Locale.US)
             return when {
-                lower.contains("drm") || lower.contains("widevine") || lower.contains("playready") -> DrmUnsupported
+                lower.contains("drm") || lower.contains("protected") || lower.contains("widevine") || lower.contains("playready") -> DrmUnsupported
                 lower.contains("private") || lower.contains("login") || lower.contains("members-only") -> LoginRequired
                 lower.contains("rate-limit") || lower.contains("429") -> RateLimited
                 lower.contains("unable to resolve") ||

@@ -151,12 +151,11 @@ class YoutubeDlRepository(private val appContext: Context) {
 
         val ytdlpErr = ytdlpResult.exceptionOrNull()
         val errMsg = ytdlpErr?.message.orEmpty().lowercase(Locale.US)
-        val isHardStop = errMsg.contains("drm") || errMsg.contains("protected") ||
-            errMsg.contains("private") || errMsg.contains("login") || errMsg.contains("members-only")
+        val typedError = VeloError.from(ytdlpErr?.message)
 
         // Tier 4: Automatic background headless WebView sniffer when yt-dlp can't extract
         // or Python hits DNS/network errors that Android WebView's stack can resolve.
-        val shouldSniff = !isHardStop && (
+        val shouldSniff = typedError.allowBrowserScan && (
             errMsg.contains("unsupported url") ||
                 errMsg.contains("no video formats") ||
                 errMsg.contains("unable to download webpage") ||
@@ -212,9 +211,8 @@ class YoutubeDlRepository(private val appContext: Context) {
             }
         }
 
-        val typedError = VeloError.from(ytdlpErr?.message)
         Result.failure(
-            if (isHardStop || !typedError.allowBrowserScan) IllegalStateException(typedError.userMessage)
+            if (!typedError.allowBrowserScan) IllegalStateException(typedError.userMessage)
             else NeedsBrowserScanException(typedError.userMessage),
         )
     }

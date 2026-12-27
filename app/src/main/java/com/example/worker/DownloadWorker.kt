@@ -19,6 +19,7 @@ import com.example.R
 import com.example.VeloApp
 import android.webkit.MimeTypeMap
 import com.example.data.extractor.NewPipeDownloader
+import com.example.data.extractor.DownloadStrategy
 import com.example.data.extractor.HlsDownloader
 import com.example.data.extractor.UniversalDownloader
 import com.yausername.youtubedl_android.YoutubeDL
@@ -95,9 +96,10 @@ class DownloadWorker(
         val tempDir = File(applicationContext.cacheDir, "dl_$processId").apply { mkdirs() }
         val safeBaseName = MediaStoreSaver.sanitizeFilename(title)
         val downloader = NewPipeDownloader.instance
+        val strategy = DownloadStrategy.fromSelector(formatSelector)
 
         try {
-            if (formatSelector == "direct_file" || formatSelector.startsWith("web_video_") || formatSelector.startsWith("web_audio_")) {
+            if (strategy is DownloadStrategy.DirectFile || strategy is DownloadStrategy.WebMedia) {
                 val directInfo = UniversalDownloader.probeDirectFile(streamVideoUrl)
                 val targetName = directInfo?.fileName ?: title
                 val mimeType = directInfo?.mimeType ?: "application/octet-stream"
@@ -129,6 +131,17 @@ class DownloadWorker(
                         )
                         if (now - lastNotificationUpdateMs >= 450L) {
                             lastNotificationUpdateMs = now
+                            setProgressAsync(
+                                workDataOf(
+                                    "meta_title" to targetName,
+                                    "meta_quality" to qualityLabel,
+                                    KEY_PROGRESS_PERCENT to pct,
+                                    KEY_DOWNLOADED_MB to bytesToMb(done),
+                                    KEY_TOTAL_MB to bytesToMb(total),
+                                    KEY_SPEED to if (supportsRanges) "6x parallel" else "",
+                                    KEY_STAGE to STAGE_DOWNLOADING,
+                                ),
+                            )
                             notificationManager.notify(
                                 notificationId,
                                 createForegroundInfo(
@@ -173,7 +186,7 @@ class DownloadWorker(
                 )
             }
 
-            if (formatSelector.startsWith("hls_") || formatSelector == "hls_stream") {
+            if (strategy is DownloadStrategy.HlsStream) {
                 val tempOut = File(tempDir, "${safeBaseName}_${qualityLabel}.ts")
                 var lastHlsEmit = 0L
                 val produced = HlsDownloader.downloadHlsStream(
@@ -199,6 +212,17 @@ class DownloadWorker(
                         )
                         if (now - lastNotificationUpdateMs >= 450L) {
                             lastNotificationUpdateMs = now
+                            setProgressAsync(
+                                workDataOf(
+                                    "meta_title" to title,
+                                    "meta_quality" to qualityLabel,
+                                    KEY_PROGRESS_PERCENT to pct,
+                                    KEY_DOWNLOADED_MB to bytesToMb(doneBytes),
+                                    KEY_TOTAL_MB to 0f,
+                                    KEY_SPEED to "HLS 6×",
+                                    KEY_STAGE to if (pct >= 96f) STAGE_SAVING else STAGE_DOWNLOADING,
+                                ),
+                            )
                             notificationManager.notify(
                                 notificationId,
                                 createForegroundInfo(
@@ -245,11 +269,8 @@ class DownloadWorker(
                     ),
                 )
             }
-            if (formatSelector.startsWith("ytdlp_v:") ||
-                formatSelector.startsWith("ytdlp_c:") ||
-                formatSelector.startsWith("ytdlp_audio:")
-            ) {
-                val ytdlpSelector = formatSelector.substringAfter(':').ifBlank { "best" }
+            if (strategy is DownloadStrategy.YtDlp) {
+                val ytdlpSelector = strategy.selector
                 if (!app.ensureYoutubeDlInitialized()) {
                     throw IllegalStateException("yt-dlp runtime failed to initialize")
                 }
