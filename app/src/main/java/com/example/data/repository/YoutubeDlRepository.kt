@@ -1,6 +1,8 @@
 package com.example.data.repository
 
 import android.content.Context
+import android.os.SystemClock
+import android.util.Log
 import com.example.VeloApp
 import com.example.data.extractor.ExtractorUpdater
 import com.example.data.extractor.FormatParser
@@ -32,6 +34,25 @@ import kotlin.math.abs
 class NeedsBrowserScanException(message: String) : Exception(message)
 
 class YoutubeDlRepository(private val appContext: Context) {
+
+    private inline fun <T> timed(tag: String, block: () -> T): T {
+        val start = SystemClock.elapsedRealtime()
+        try {
+            return block()
+        } finally {
+            Log.d("VeloTime", "$tag ${SystemClock.elapsedRealtime() - start} ms")
+        }
+    }
+
+    private fun isKnownSocialPageHost(url: String): Boolean {
+        val lower = url.lowercase(Locale.US)
+        val hosts = listOf(
+            "instagram.com/", "tiktok.com/", "vm.tiktok.com/",
+            "x.com/", "twitter.com/", "facebook.com/", "fb.watch/",
+            "vimeo.com/", "reddit.com/", "threads.net/",
+        )
+        return hosts.any { lower.contains(it) } && !UniversalDownloader.looksLikeDirectExtension(url)
+    }
 
     private fun JSONObject.str(key: String): String {
         if (isNull(key)) return ""
@@ -148,7 +169,7 @@ class YoutubeDlRepository(private val appContext: Context) {
         }
 
         val knownNewPipe = detectNewPipeService(url)
-        val directInfo = if (knownNewPipe == null) UniversalDownloader.probeDirectFile(url) else null
+        val directInfo = if (knownNewPipe == null && !isKnownSocialPageHost(url)) timed("direct_probe") { UniversalDownloader.probeDirectFile(url) } else null
         if (directInfo != null) {
             if (directInfo.mimeType.contains("mpegurl", ignoreCase = true) ||
                 HlsDownloader.looksLikeHlsUrl(directInfo.url)
@@ -193,9 +214,11 @@ class YoutubeDlRepository(private val appContext: Context) {
         // Tier 2: Fast pure-Kotlin NewPipeExtractor (YT original audio, SoundCloud, Bandcamp, MediaCCC)
         val newPipeService = knownNewPipe
         if (newPipeService != null) {
-            val npResult = runCatching {
-                val streamInfo = StreamInfo.getInfo(newPipeService, url)
-                FormatParser.fromStreamInfo(url, streamInfo)
+            val npResult = timed("newpipe") {
+                runCatching {
+                    val streamInfo = StreamInfo.getInfo(newPipeService, url)
+                    FormatParser.fromStreamInfo(url, streamInfo)
+                }
             }
             if (npResult.isSuccess && npResult.getOrNull()?.options?.isNotEmpty() == true) {
                 return@withContext npResult
@@ -204,7 +227,7 @@ class YoutubeDlRepository(private val appContext: Context) {
         }
 
         // Tier 3: On-device yt-dlp (with Python 3.14 + curl_cffi TLS impersonation + QuickJS)
-        val ytdlpResult = resolveWithYtDlp(url, referer = referer, cookie = cookie, allowAutoUpdate = true, onUpdatingExtractor = onUpdatingExtractor)
+        val ytdlpResult = timed("ytdlp") { resolveWithYtDlp(url, referer = referer, cookie = cookie, allowAutoUpdate = true, onUpdatingExtractor = onUpdatingExtractor) }
         if (ytdlpResult.isSuccess) {
             return@withContext ytdlpResult
         }
@@ -228,7 +251,7 @@ class YoutubeDlRepository(private val appContext: Context) {
                 errMsg.contains("timed out")
             )
         if (shouldSniff) {
-            val sniffed = HeadlessWebSniffer.sniff(appContext, url, timeoutMs = 12_000L)
+            val sniffed = timed("sniffer") { HeadlessWebSniffer.sniff(appContext, url, timeoutMs = 12_000L) }
             if (sniffed != null && sniffed.mediaUrls.isNotEmpty()) {
                 val primary = sniffed.mediaUrls.first()
                 if (HlsDownloader.looksLikeHlsUrl(primary)) {
@@ -347,20 +370,9 @@ class YoutubeDlRepository(private val appContext: Context) {
             runCatching { YoutubeDL.getInstance().destroyProcessById(processId) }
             throw cancelled
         } catch (e: Exception) {
-            val msg = e.message.orEmpty().lowercase(Locale.US)
-            val isNetworkError = msg.contains("failed to resolve") ||
-                msg.contains("no address associated with hostname") ||
-                msg.contains("errno 7") ||
-                msg.contains("unknown host") ||
-                msg.contains("transporterror") ||
-                msg.contains("unable to download webpage") ||
-                msg.contains("timed out")
+            val classified = VeloError.from(e.message)
             val shouldUpdate = allowAutoUpdate &&
-                !isNetworkError &&
-                !msg.contains("drm") &&
-                !msg.contains("private") &&
-                !msg.contains("login") &&
-                !msg.contains("unsupported url")
+                (classified is VeloError.NoMediaFound || classified is VeloError.Other)
             if (shouldUpdate) {
                 onUpdatingExtractor()
                 val updated = ExtractorUpdater.updateIfCooldownElapsed(appContext)

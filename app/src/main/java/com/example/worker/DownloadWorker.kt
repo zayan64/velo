@@ -230,29 +230,44 @@ class DownloadWorker(
                         }
                     }
                 }
-                val videoProduced = HlsDownloader.downloadHlsStream(
-                    playlistUrl = streamVideoUrl,
-                    outputFile = videoTempOut,
-                    tempDir = tempDir,
-                    referer = referer,
-                    cookie = cookie,
-                    concurrency = 6,
-                ) { doneBytes, pct ->
-                    val scaled = if (hasSeparateAudio) pct * 0.72f else pct
-                    emitHlsProgress(doneBytes, scaled, if (pct >= 96f && !hasSeparateAudio) STAGE_SAVING else STAGE_DOWNLOADING)
-                }
                 val produced = if (hasSeparateAudio) {
                     val audioDir = File(tempDir, "hls_audio_segs").apply { mkdirs() }
-                    val audioOut = HlsDownloader.downloadHlsStream(
-                        playlistUrl = streamAudioUrl!!,
-                        outputFile = File(tempDir, "hls_audio.ts"),
-                        tempDir = audioDir,
-                        referer = referer,
-                        cookie = cookie,
-                        concurrency = 4,
-                    ) { doneBytes, pct ->
-                        emitHlsProgress(videoProduced.length() + doneBytes, 72f + (pct * 0.22f), STAGE_DOWNLOADING)
+                    val vBytes = java.util.concurrent.atomic.AtomicLong(0L)
+                    val aBytes = java.util.concurrent.atomic.AtomicLong(0L)
+                    val vPct = java.util.concurrent.atomic.AtomicInteger(0)
+                    val aPct = java.util.concurrent.atomic.AtomicInteger(0)
+                    val pair = coroutineScope {
+                        val vJob = async(Dispatchers.IO) {
+                            HlsDownloader.downloadHlsStream(
+                                playlistUrl = streamVideoUrl,
+                                outputFile = videoTempOut,
+                                tempDir = tempDir,
+                                referer = referer,
+                                cookie = cookie,
+                                concurrency = 5,
+                            ) { doneBytes, pct ->
+                                vBytes.set(doneBytes)
+                                vPct.set(pct.toInt())
+                                emitHlsProgress(doneBytes + aBytes.get(), (vPct.get() * 0.75f + aPct.get() * 0.20f).coerceIn(0f, 94f), STAGE_DOWNLOADING)
+                            }
+                        }
+                        val aJob = async(Dispatchers.IO) {
+                            HlsDownloader.downloadHlsStream(
+                                playlistUrl = streamAudioUrl!!,
+                                outputFile = File(tempDir, "hls_audio.ts"),
+                                tempDir = audioDir,
+                                referer = referer,
+                                cookie = cookie,
+                                concurrency = 3,
+                            ) { doneBytes, pct ->
+                                aBytes.set(doneBytes)
+                                aPct.set(pct.toInt())
+                                emitHlsProgress(vBytes.get() + doneBytes, (vPct.get() * 0.75f + aPct.get() * 0.20f).coerceIn(0f, 94f), STAGE_DOWNLOADING)
+                            }
+                        }
+                        vJob.await() to aJob.await()
                     }
+                    val (videoProduced, audioOut) = pair
                     emitHlsProgress(videoProduced.length() + audioOut.length(), 95f, STAGE_MERGING)
                     val merged = runCatching {
                         Mp4Muxer.muxAuto(
@@ -271,7 +286,16 @@ class DownloadWorker(
                         videoProduced
                     }
                 } else {
-                    videoProduced
+                    HlsDownloader.downloadHlsStream(
+                        playlistUrl = streamVideoUrl,
+                        outputFile = videoTempOut,
+                        tempDir = tempDir,
+                        referer = referer,
+                        cookie = cookie,
+                        concurrency = 6,
+                    ) { doneBytes, pct ->
+                        emitHlsProgress(doneBytes, pct, if (pct >= 96f) STAGE_SAVING else STAGE_DOWNLOADING)
+                    }
                 }
 
                 val ext = produced.extension.lowercase(Locale.US).ifBlank { "ts" }

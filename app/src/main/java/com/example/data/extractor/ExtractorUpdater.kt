@@ -27,7 +27,7 @@ object ExtractorUpdater {
     suspend fun update(
         context: Context,
         channel: YoutubeDL.UpdateChannel = YoutubeDL.UpdateChannel.STABLE,
-    ): Boolean = lock.withLock {
+    ): YoutubeDL.UpdateStatus? = lock.withLock {
         withContext(Dispatchers.IO) {
             val binary = File(context.noBackupFilesDir, "youtubedl-android/yt-dlp/yt-dlp")
             val backup = File(context.noBackupFilesDir, "youtubedl-android/yt-dlp/yt-dlp.bak")
@@ -37,12 +37,11 @@ object ExtractorUpdater {
                 }
             }
 
-            val updated = runCatching {
-                val status = YoutubeDL.getInstance().updateYoutubeDL(context, channel)
-                status != null
-            }.getOrDefault(false)
+            val status = runCatching {
+                YoutubeDL.getInstance().updateYoutubeDL(context, channel)
+            }.getOrNull()
 
-            if (!updated) {
+            if (status == null) {
                 runCatching {
                     if (backup.exists() && backup.length() > 0L) {
                         backup.copyTo(binary, overwrite = true)
@@ -51,7 +50,7 @@ object ExtractorUpdater {
             } else {
                 runCatching { backup.delete() }
             }
-            updated
+            status
         }
     }
 
@@ -63,11 +62,11 @@ object ExtractorUpdater {
         val now = System.currentTimeMillis()
         val last = prefs.getLong(KEY_LAST_ERROR_UPDATE_MS, 0L)
         if (now - last < ERROR_UPDATE_COOLDOWN_MS) return false
-        val ok = update(context, channel)
-        if (ok) {
+        val status = update(context, channel)
+        if (status != null) {
             prefs.edit().putLong(KEY_LAST_ERROR_UPDATE_MS, now).apply()
         }
-        return ok
+        return status == YoutubeDL.UpdateStatus.DONE
     }
 
     fun scheduleUpdates(context: Context) {
@@ -92,7 +91,7 @@ class UpdateWorker(
     params: WorkerParameters,
 ) : CoroutineWorker(appContext, params) {
     override suspend fun doWork(): Result {
-        return if (ExtractorUpdater.update(applicationContext)) {
+        return if (ExtractorUpdater.update(applicationContext) != null) {
             Result.success()
         } else {
             Result.retry()

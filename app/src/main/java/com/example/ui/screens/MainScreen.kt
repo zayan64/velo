@@ -140,6 +140,10 @@ fun MainScreen(
                     val clip = clipboard.getText()?.text?.trim().orEmpty()
                     if (clip.isNotEmpty()) {
                         onUrlChanged(clip)
+                        if (clip.contains("http://", ignoreCase = true) || clip.contains("https://", ignoreCase = true)) {
+                            keyboardController?.hide()
+                            onFetchClick()
+                        }
                     }
                 },
                 onFetchClick = {

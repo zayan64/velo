@@ -49,6 +49,10 @@ object UniversalDownloader {
         .followSslRedirects(true)
         .build()
 
+    private val probeClient = httpClient.newBuilder()
+        .callTimeout(6, TimeUnit.SECONDS)
+        .build()
+
     fun looksLikeDirectExtension(rawUrl: String): Boolean {
         val ext = Uri.parse(rawUrl).lastPathSegment
             ?.substringAfterLast('.', "")
@@ -70,7 +74,7 @@ object UniversalDownloader {
                 .head()
                 .header("User-Agent", "Velo/4.0 (Android)")
                 .build()
-            httpClient.newCall(req).execute().use { resp ->
+            probeClient.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) return@use null
                 headSucceeded = true
                 buildInfoFromHeaders(
@@ -95,7 +99,7 @@ object UniversalDownloader {
                 .header("Range", "bytes=0-0")
                 .header("User-Agent", "Velo/4.0 (Android)")
                 .build()
-            httpClient.newCall(req).execute().use { resp ->
+            probeClient.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful && resp.code != 206) return@use null
                 val contentRange = resp.header("Content-Range").orEmpty()
                 val totalFromRange = contentRange.substringAfterLast('/', "").toLongOrNull() ?: -1L
