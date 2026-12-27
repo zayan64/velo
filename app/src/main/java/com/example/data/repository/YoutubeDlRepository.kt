@@ -45,13 +45,71 @@ class YoutubeDlRepository(private val appContext: Context) {
     }
 
     private fun isKnownSocialPageHost(url: String): Boolean {
-        val lower = url.lowercase(Locale.US)
-        val hosts = listOf(
-            "instagram.com/", "tiktok.com/", "vm.tiktok.com/",
-            "x.com/", "twitter.com/", "facebook.com/", "fb.watch/",
-            "vimeo.com/", "reddit.com/", "threads.net/",
+        val host = runCatching {
+            java.net.URI(url).host?.lowercase(Locale.US)?.removePrefix("www.")
+        }.getOrNull() ?: return false
+        val domains = listOf(
+            "instagram.com", "tiktok.com", "x.com", "twitter.com",
+            "facebook.com", "fb.watch", "vimeo.com", "reddit.com", "threads.net",
         )
-        return hosts.any { lower.contains(it) } && !UniversalDownloader.looksLikeDirectExtension(url)
+        val isMatch = domains.any { d -> host == d || host.endsWith(".$d") }
+        return isMatch && !UniversalDownloader.looksLikeDirectExtension(url)
+    }
+
+    private companion object {
+        private const val MAX_CACHE_ENTRIES = 20
+        private const val CACHE_TTL_MS = 5L * 60L * 1000L
+        private const val EXPIRE_SAFETY_MARGIN_MS = 2L * 60L * 1000L
+        private val EXPIRE_PARAM_REGEX = Regex("""[?&]expire=(\d+)""")
+
+        private data class CacheEntry(
+            val metadata: VideoMetadata,
+            val expiresAtMs: Long,
+        )
+
+        private val metadataCache = object : LinkedHashMap<String, CacheEntry>(MAX_CACHE_ENTRIES, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CacheEntry>?): Boolean =
+                size > MAX_CACHE_ENTRIES
+        }
+
+        private fun computeExpiryMs(metadata: VideoMetadata): Long {
+            val now = System.currentTimeMillis()
+            val defaultExpiry = now + CACHE_TTL_MS
+            val earliestEpochMs = metadata.options
+                .flatMap { listOfNotNull(it.videoUrl, it.audioUrl) }
+                .mapNotNull { u -> EXPIRE_PARAM_REGEX.find(u)?.groupValues?.getOrNull(1)?.toLongOrNull() }
+                .minOrNull()
+                ?.times(1000L)
+            return if (earliestEpochMs != null) {
+                minOf(defaultExpiry, earliestEpochMs - EXPIRE_SAFETY_MARGIN_MS)
+            } else {
+                defaultExpiry
+            }
+        }
+
+        private fun cacheKey(url: String, referer: String?, cookie: String?): String =
+            "$url|${referer.orEmpty()}|${cookie.orEmpty()}"
+
+        fun getCachedMetadata(url: String, referer: String?, cookie: String?): VideoMetadata? {
+            val key = cacheKey(url, referer, cookie)
+            synchronized(metadataCache) {
+                val entry = metadataCache[key] ?: return null
+                if (System.currentTimeMillis() >= entry.expiresAtMs) {
+                    metadataCache.remove(key)
+                    return null
+                }
+                return entry.metadata
+            }
+        }
+
+        fun putCachedMetadata(url: String, referer: String?, cookie: String?, metadata: VideoMetadata) {
+            val expiresAt = computeExpiryMs(metadata)
+            if (expiresAt <= System.currentTimeMillis()) return
+            val key = cacheKey(url, referer, cookie)
+            synchronized(metadataCache) {
+                metadataCache[key] = CacheEntry(metadata, expiresAt)
+            }
+        }
     }
 
     private fun JSONObject.str(key: String): String {
@@ -116,6 +174,7 @@ class YoutubeDlRepository(private val appContext: Context) {
         rawUrl: String,
         referer: String? = null,
         cookie: String? = null,
+        forceRefresh: Boolean = false,
         onUpdatingExtractor: () -> Unit = {},
     ): Result<VideoMetadata> = withContext(Dispatchers.IO) {
         // Tier 0: Extract, sanitize, and expand shorteners / youtu.be links
@@ -130,6 +189,13 @@ class YoutubeDlRepository(private val appContext: Context) {
             trimmed
         }
 
+        if (!forceRefresh) {
+            getCachedMetadata(url, referer, cookie)?.let { cached ->
+                Log.d("VeloTime", "cache_hit 0 ms")
+                return@withContext Result.success(cached)
+            }
+        }
+
         // Tier 1: Direct probe (.m3u8 HLS master, DRM .mpd fast-fail, or direct file with 6x Range support)
         if (HlsDownloader.looksLikeHlsUrl(url)) {
             val hls = try {
@@ -141,7 +207,9 @@ class YoutubeDlRepository(private val appContext: Context) {
                 null
             }
             if (hls != null && hls.variants.isNotEmpty()) {
-                return@withContext Result.success(buildHlsMetadata(hls, url))
+                val meta = buildHlsMetadata(hls, url)
+                putCachedMetadata(url, referer, cookie, meta)
+                return@withContext Result.success(meta)
             }
         }
 
@@ -183,7 +251,9 @@ class YoutubeDlRepository(private val appContext: Context) {
                     null
                 }
                 if (hls != null && hls.variants.isNotEmpty()) {
-                    return@withContext Result.success(buildHlsMetadata(hls, directInfo.url))
+                    val meta = buildHlsMetadata(hls, directInfo.url)
+                    putCachedMetadata(url, referer, cookie, meta)
+                    return@withContext Result.success(meta)
                 }
             }
             val extLabel = directInfo.fileName.substringAfterLast('.', "FILE").uppercase(Locale.US).take(6)
@@ -221,6 +291,7 @@ class YoutubeDlRepository(private val appContext: Context) {
                 }
             }
             if (npResult.isSuccess && npResult.getOrNull()?.options?.isNotEmpty() == true) {
+                npResult.getOrNull()?.let { putCachedMetadata(url, referer, cookie, it) }
                 return@withContext npResult
             }
             // Silently fall through to Tier 3 (yt-dlp)
@@ -229,6 +300,7 @@ class YoutubeDlRepository(private val appContext: Context) {
         // Tier 3: On-device yt-dlp (with Python 3.14 + curl_cffi TLS impersonation + QuickJS)
         val ytdlpResult = timed("ytdlp") { resolveWithYtDlp(url, referer = referer, cookie = cookie, allowAutoUpdate = true, onUpdatingExtractor = onUpdatingExtractor) }
         if (ytdlpResult.isSuccess) {
+            ytdlpResult.getOrNull()?.let { putCachedMetadata(url, referer, cookie, it) }
             return@withContext ytdlpResult
         }
 

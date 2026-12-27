@@ -48,6 +48,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
@@ -63,6 +65,7 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -79,7 +82,6 @@ import java.io.File
 
 class MainActivity : ComponentActivity() {
     private val viewModel: MainViewModel by viewModels { MainViewModel.Factory }
-    private val watchViewModel: WatchViewModel by viewModels { WatchViewModel.Factory }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -88,7 +90,7 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             VeloTheme {
-                VeloRoot(viewModel = viewModel, watchViewModel = watchViewModel)
+                VeloRoot(viewModel = viewModel)
             }
         }
     }
@@ -110,7 +112,7 @@ class MainActivity : ComponentActivity() {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun VeloRoot(viewModel: MainViewModel, watchViewModel: WatchViewModel) {
+private fun VeloRoot(viewModel: MainViewModel) {
     val context = LocalContext.current
     val activity = context as? Activity
     val navController = rememberNavController()
@@ -118,10 +120,10 @@ private fun VeloRoot(viewModel: MainViewModel, watchViewModel: WatchViewModel) {
     val currentRoute = backStackEntry?.destination?.route ?: ROUTE_HOME
 
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
-    val watchUiState by watchViewModel.uiState.collectAsStateWithLifecycle()
     val historyItems by viewModel.historyItems.collectAsStateWithLifecycle()
+    var watchFullscreen by remember { mutableStateOf(false) }
 
-    val isFullscreenWatch = currentRoute == ROUTE_WATCH && watchUiState.isFullscreen
+    val isFullscreenWatch = currentRoute == ROUTE_WATCH && watchFullscreen
 
     LaunchedEffect(isFullscreenWatch) {
         val act = activity ?: return@LaunchedEffect
@@ -398,6 +400,18 @@ private fun VeloRoot(viewModel: MainViewModel, watchViewModel: WatchViewModel) {
             }
 
             composable(ROUTE_WATCH) {
+                val componentActivity = activity as ComponentActivity
+                val watchViewModel: WatchViewModel = viewModel(
+                    viewModelStoreOwner = componentActivity,
+                    factory = WatchViewModel.Factory,
+                )
+                val watchUiState by watchViewModel.uiState.collectAsStateWithLifecycle()
+                LaunchedEffect(watchUiState.isFullscreen) {
+                    watchFullscreen = watchUiState.isFullscreen
+                }
+                DisposableEffect(Unit) {
+                    onDispose { watchFullscreen = false }
+                }
                 WatchScreen(
                     uiState = watchUiState,
                     onUrlChanged = watchViewModel::onUrlChanged,
